@@ -1,0 +1,254 @@
+# LedgerLite
+
+LedgerLite 是一款本地优先（local-first）的 Android 智能记账应用。应用在用户明确授权后读取微信 / 支付宝的消费通知，将识别结果先放入「待记账队列」，由用户选择「分区 → 条目 → 细则 → 金额」并确认后写入正式流水；统计页基于 Room / SQLite 聚合结果提供可筛选的环形图、柱状图和折线图。
+
+- **当前版本**：1.0.1（versionCode 2）
+- **安装包**：[dist/LedgerLite-1.0.1.apk](dist/LedgerLite-1.0.1.apk)
+- **SHA-256**：`5087317F37F88B0B3850BA61C7B6D42C439167135D268450531C2A7625BF8846`
+- **系统要求**：Android 8.0 及以上（minSdk 26）；targetSdk 35
+- **技术栈**：Kotlin 2.2.21、Jetpack Compose、Material 3、MVVM + Repository、Room 2.8.5、DataStore 1.3.0、MPAndroidChart 4.0.0（`MPChartLib`）
+- **数据边界**：不声明 `INTERNET` 权限；无账号系统、广告 SDK、统计 SDK、云同步或远程接口
+
+完整版本记录见 [CHANGELOG.md](CHANGELOG.md)，自动化与功能验证结果见 [docs/TEST_REPORT.md](docs/TEST_REPORT.md)，签名与发布规则见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+## 功能概览
+
+- **通知监听**：仅处理 `com.tencent.mm`（微信）与 `com.eg.android.AlipayGphone`（支付宝）的通知，并要求标题或正文命中支付关键词；单纯的包名不构成入账依据。
+- **待记账队列**：通知解析结果先以 `PENDING` 状态保存在本机队列，不自动入账、不弹出模态窗口。用户可点按确认，或左滑忽略。
+- **分区与条目**：用户自建分区及条目；每个分区自动带有受保护的「其他」兜底条目。删除操作仅执行软归档，历史流水关联不会断裂。
+- **记账面板**：底部 Sheet 内按「分区 → 条目 → 细则 → 金额」排列；分区和条目使用横向 Chip 选择，并记住上次使用的分区与条目。Sheet 内可直接新建分区或条目，不丢失当前输入。
+- **记账键盘**：内置 0–9、小数点、退格、`+`、`−` 与「完成」键，金额输入不唤起系统键盘；`+` 表示支出，`−` 表示退款 / 收入（负向金额）。
+- **统计分析**：支持本周 / 本月 / 上月 / 本年 / 自定义时间范围，分区与条目的单选、多选筛选，以及环形图、柱状图、折线图。聚合查询在 SQLite 中完成。
+- **权限与隐私**：首次启动展示完整说明；权限页提供通知使用权、应用通知、悬浮窗状态自检与系统设置跳转回退。应用不申请 `INTERNET`。
+- **通知诊断**：默认关闭的本地诊断记录，用于排查「通知已显示但未进入待记账队列」的问题；支持查看、复制和清空。
+
+## 界面截图
+
+| 待记账队列与入账 | 通知诊断（1.0.1） |
+|---|---|
+| ![待记账队列](docs/screenshots/release-1.0.0-05-pending.png) | ![通知诊断](docs/screenshots/release-1.0.1-notification-diagnostics.png) |
+
+更多界面与流程截图位于 [docs/screenshots](docs/screenshots)。
+
+## 架构
+
+```text
+微信 / 支付宝通知（用户手动开启通知使用权后，由系统绑定服务）
+      │
+      ▼
+PaymentNotificationListener
+  1. 包名过滤：仅微信、支付宝
+  2. 文本提取：通知公开 extras 字段 + MessagingStyle + ticker
+  3. 关键词门禁（品牌名不作为关键词）
+  4. NotificationParser 解析金额与置信度
+  5. LedgerRepository.enqueueNotification：PENDING 去重 + 写入待记账队列
+      │
+      ├─► 普通本机通知「有新的待记账条目」
+      └─► 首页待记账队列（StateFlow）
+                │ 用户点按并核对
+                ▼
+EntrySheetViewModel（分区 / 条目 / 细则 / 金额）
+      │ LedgerRepository.recordTransaction（单个 Room 事务）
+      │   ├─ 校验仍为 PENDING → 更新为 RESOLVED
+      │   └─ 写入正式流水（唯一 pendingEntryId，失败则整体回滚）
+      ▼
+正式流水 → 首页汇总 → Room SQL 聚合 → 统计图表
+```
+
+- **UI 层**：Jetpack Compose + Material 3，仅通过 `StateFlow` 观察 ViewModel。
+- **ViewModel**：承载表单、筛选条件、权限状态与页面业务状态。
+- **Repository**：`LedgerRepository` 统一封装 Room DAO、通知解析与队列写入；`StatsRepository` 封装全部统计聚合查询。
+- **独立数据入口**：`PaymentNotificationListener` 只负责提取文本并调用 Repository 入队；不会直接写正式流水、不会启动 Activity、不会弹出对话框。
+- **完全离线**：Room 是唯一的账本数据源；DataStore 仅保存首次启动确认与最近一次分区 / 条目选择。
+
+### 数据模型（Room schema version 1）
+
+完整 schema：[app/schemas/com.ledgerlite.app.data.db.AppDatabase/1.json](app/schemas/com.ledgerlite.app.data.db.AppDatabase/1.json)。
+
+| 实体 / 表 | 主要字段 | 说明 |
+|---|---|---|
+| `Category` → `categories` | `id`, `name`, `sortOrder`, `isArchived`, `createdAt` | 顶层分区。不提供物理删除；归档只将 `isArchived` 置为 1。 |
+| `Item` → `items` | `id`, `categoryId`（FK）, `name`, `sortOrder`, `isArchived`, `isFallback`, `createdAt` | 分区下的条目。每个新分区自动创建且保护一个 `其他` 条目（`isFallback = 1`），不允许重命名或归档。 |
+| `PendingEntry` → `pending_entries` | `id`, `rawNotificationText`, `parsedAmountCents: Long?`, `sourcePackage`, `receivedAt`, `status`, `parseConfidence`, `parseRule`, `dedupeKey`, `resolvedAt` | `status` 为 `PENDING / RESOLVED / DISMISSED`。解析置信度为 LOW 时 `parsedAmountCents` 为 `null`，界面显示「金额待填写」。 |
+| `TransactionEntity` → `transactions` | `id`, `amountCents: Long`, `categoryId`（FK）, `itemId`（FK）, `note`, `occurredAt`, `createdAt`, `pendingEntryId`（可空 FK，唯一索引） | 正式流水。金额以整数「分」存储；正数为支出，负数为退款 / 收入抵减。处理待记账条目时，通知的 `receivedAt` 作为流水的 `occurredAt`。 |
+
+所有金额计算均使用 `Long`（分）或 `BigDecimal`。仅在将聚合结果交给 MPAndroidChart 绘制时，由 `MoneyParser.centsToChartFloat()` 转换为 `Float`。
+
+### 工程结构
+
+```text
+LedgerLite/
+├─ app/
+│  ├─ build.gradle.kts
+│  ├─ proguard-rules.pro
+│  ├─ schemas/                                  # Room schema 导出
+│  ├─ src/main/AndroidManifest.xml
+│  ├─ src/main/res/
+│  ├─ src/main/java/com/ledgerlite/app/
+│  │  ├─ data/db/                               # Room 数据库、DAO、TypeConverter
+│  │  ├─ data/model/                            # 实体与查询模型
+│  │  ├─ data/repository/                       # LedgerRepository / StatsRepository 等
+│  │  ├─ domain/parser/                         # 金额解析、关键词过滤、记账键盘状态机
+│  │  ├─ domain/stats/                          # 时间范围、聚合辅助与移动平均
+│  │  ├─ service/                               # 通知监听、通知提醒、开机检查、诊断
+│  │  └─ ui/                                    # home / ledger / stats / categories / permissions
+│  ├─ src/test/                                 # JVM 单元测试
+│  └─ src/androidTest/                          # Room、Repository、通知提取仪器测试
+├─ fixture/                                     # 仅测试使用的通知构造模块
+├─ tools/seed_demo_data.py                      # 仅测试与截图使用的数据种子工具
+├─ docs/                                        # 发布、开发、测试文档与截图
+├─ dist/                                        # 预构建 APK 与签名公钥证书
+├─ gradle/libs.versions.toml
+├─ gradle/wrapper/
+├─ CHANGELOG.md
+├─ README.md
+├─ build.gradle.kts
+├─ settings.gradle.kts
+└─ gradlew / gradlew.bat
+```
+
+## 隐私与安全设计
+
+- **无网络权限**：`AndroidManifest.xml` 未声明 `android.permission.INTERNET`，无网络库、广告 SDK、统计 SDK 或云同步组件。
+- **数据最小化**：通知文本仅在通过来源包名与关键词过滤后写入 `pending_entries`；非微信 / 支付宝通知在写入数据库前即被丢弃。普通聊天内容不会生成流水。
+- **待确认机制**：通知解析不会自动产生正式流水。所有自动识别条目都需要用户确认；确认前不会出现在统计页。
+- **软归档**：分区、条目只支持归档与恢复，不提供物理删除 API；历史流水外键使用 `NO_ACTION`。
+- **备份控制**：`android:allowBackup="false"`，并配置备份与设备迁移排除规则。应用数据仅存于本机应用私有目录。
+- **金额精度**：账本与聚合结果全部使用 `Long` 分；格式转换与百分比使用 `BigDecimal`。避免二进制浮点误差。
+- **导出组件最小化**：对外导出组件仅活动页（launcher / `ledgerlite://pending`）、由 `BIND_NOTIFICATION_LISTENER_SERVICE` 保护的通知监听服务，以及仅响应系统 `BOOT_COMPLETED` 的接收器。无调试专用导出组件进入 release 包。
+- **透明诊断**：「通知诊断」默认关闭，仅在用户主动开启后记录最近 24 条微信 / 支付宝通知的标题、正文、extras 字段名、flags 与处理决定。记录仅存于应用私有目录，可查看、复制与清空，不上传。
+- **已知数据边界**：应用私有 SQLite 未做额外加密，依赖 Android 应用沙箱隔离。Root、已授权 USB 调试或设备取证工具可能访问应用数据；应用不提供云备份或导出功能，卸载会清除本机数据。
+
+详细实现说明见下文与 [docs/TEST_REPORT.md](docs/TEST_REPORT.md)。
+
+## 通知处理
+
+### 1. 来源与关键词门禁
+
+`PaymentNotificationFilter.shouldProcess(packageName, title, content)` 同时检查：
+
+1. 来源包名必须为 `com.tencent.mm` 或 `com.eg.android.AlipayGphone`；
+2. 标题或正文必须包含以下关键词之一：`交易提醒`、`已支付`、`实付`、`支付`、`付款`、`消费`、`扣款`、`扣费`、`支出`。
+
+匹配关键词前，先从文本中移除品牌词「微信支付」「支付宝」「Alipay」，避免仅因应用名称而放行营销推送。仅含品牌名的通知不会通过过滤。关键词过滤属于确定性规则，不是语义理解；包含关键词的聊天或营销文本仍可能进入待记账队列，由用户确认或忽略。
+
+### 2. 文本提取
+
+`NotificationContent.fromNotification()` 读取通知的公开 extras，包括：
+
+- 标题：`EXTRA_TITLE`、`EXTRA_TITLE_BIG`、`EXTRA_CONVERSATION_TITLE`；
+- 内容：`EXTRA_TEXT`、`EXTRA_BIG_TEXT`、`EXTRA_SUB_TEXT`、`EXTRA_SUMMARY_TEXT`、`EXTRA_INFO_TEXT`、`EXTRA_TEXT_LINES`；
+- MessagingStyle：`EXTRA_MESSAGES`、`EXTRA_HISTORIC_MESSAGES` 中的消息文本；
+- `tickerText`。
+
+相同文本会去重合并。`FLAG_GROUP_SUMMARY` 不再被无条件跳过，group summary 与其他通知适用同一来源、关键词和金额门禁。仅存在于自定义 `RemoteViews` 布局中的文字无法通过公开 API 读取；此类通知可能不会被解析。
+
+解析与过滤前会归一化 NBSP、窄空格、全角空格等不可见空白，使 `已支付 4.00元` 与包含特殊空格的等价文本保持一致行为。
+
+### 3. 金额解析
+
+纯函数 `NotificationParser.parse(rawText)` 返回 `ParsedAmount(amountCents: Long?, confidence, rule)`。规则按优先级执行：
+
+| 优先级 | 模板 | 置信度 | 示例 |
+|---|---|---|---|
+| 1 | 货币符号前缀 `[¥￥]\s*金额` | HIGH | `已支付¥35.50` → 3550 分 |
+| 2 | 金额 + `元` | HIGH | `消费35.5元` → 3550 分；`微信支付 / 已支付 4.00元` → 400 分 |
+| 3 | 支付关键词附近 24 字符内、且带小数点的小数（整数部分不超过 6 位） | MEDIUM | `付款成功，实付 88.20` → 8820 分 |
+| 4 | 无匹配 | LOW，金额为 `null` | `支付成功`、`订单号2026122012345`、空文本 → 「金额待填写」 |
+
+- 无「取最后一个数字」兜底；订单号等连续数字不会被当作金额。
+- 金额整数部分最多 6 位、小数最多两位；排除明显不合理的超长数字。
+- `MoneyParser.parseYuanToCents` 支持无小数、一位小数、两位小数和正确千分位分组，如 `1,234.56` → 123456 分；对 `35.555`、`35.`、`.5`、`1,23.45`、`abc` 等返回 `null`。
+- 「优惠 / 立减 / 满减 / 红包 / 折扣 / 抵扣 / 省」紧邻金额时按优惠语境处理，不会作为已支付金额；若没有其他可信金额则返回 LOW。
+
+### 4. 入队与去重
+
+- 待记账入队以 `packageName + notificationKey + rawText` 的哈希识别同一通知，在队列仍有 PENDING 副本时不重复入队；原条目被确认或忽略后，之后相同文案的新通知可重新入队。
+- 同一来源包、相同已解析金额、不同通知 key 且 `receivedAt` 相差在 ±15 秒内时，视为同一笔支付的子通知 / group summary 兄弟，不会产生第二条 PENDING。超出该窗口后相同金额的新消费仍可入队。
+
+### 5. 重要限制
+
+- 只监听 `com.tencent.mm` 与 `com.eg.android.AlipayGphone` 的精确包名；其他包名不在处理范围。
+- 不支持 `¥35.5万`、`RMB 35.50` 这类非模板写法；无「元」后缀且无关键词附近小数时，不会凭关键词猜测整数金额。
+- 若支付通知只把金额放在自定义 `RemoteViews` 中，或字段中没有可读取文本，则不会生成可信金额；队列中会显示「金额待填写」或在文本为空时被过滤。
+- 15 秒内连续两笔同金额消费可能被识别为同一笔的子通知 / 汇总兄弟而合并。可通过「通知诊断」查看处理决定。
+- 关键词规则可能将含「支付」「消费」等字样的聊天或营销文本放入队列，但不会自动生成正式流水。
+
+## 统计模块
+
+- **时间范围**：本周（周一起点）、本月（默认）、上月、本年、自定义起止日期。所有边界按设备本地时区计算；自定义区间两端包含。
+- **分区筛选**：全部 / 单选 / 多选。
+- **条目筛选**：未选择分区时显示「全部条目」；选择分区后列出该分区下的条目。多分区时以「分区 · 条目」标注，避免同名歧义。
+- **环形图**：按分区或按条目展示正支出占比；筛选到恰好一个分区时自动切换为按条目拆分。
+- **柱状图**：按日 / 周 / 月的支出汇总，或按分区比较净支出；支持负值（退款 / 收入）并显示负柱。
+- **折线图**：按日 / 周 / 月的趋势，可叠加「上期对比」与移动平均。
+- **即时重算**：时间、分区、条目、图表类型或聚合维度变化时，`StateFlow` 触发新的 `StatsQuery`；UI 加载态不会保留旧图表。图表与摘要使用同一查询参数。
+- **聚合下推**：`StatsDao` 在 SQLite 中完成 `SUM`、`COUNT`、`GROUP BY`；`StatsRepository` 的 `@RawQuery` 仅用于选择有限的时间桶 `GROUP BY` 表达式，日期、分区 ID、条目 ID 均为绑定参数。UI 不会拿到全部原始流水再自行聚合。
+
+图表库为 **MPAndroidChart 4.0.0**，坐标 `com.github.PhilJay.MPAndroidChart:MPChartLib:v4.0.0`。`MPChartLib` 的 POM 仅依赖 Kotlin 标准库，不引入网络库；图表通过 `AndroidView` 嵌入 Compose。选择 View 版而不是 `MPChartCompose` 模块，是为了保持当前工程 compileSdk 35 的构建兼容性。
+
+## 权限引导与系统兼容性
+
+1. **首次启动说明**：启动时说明读取哪些通知、用途、存储位置与关闭方式；通知使用权必须由用户在系统设置中手动开启。
+2. **Android 系统设置跳转**：优先尝试 `Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS`；若无法解析或启动失败，回退到 `Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS`。从非 Activity 上下文启动时使用 `FLAG_ACTIVITY_NEW_TASK`。
+3. **返回后自检**：使用 `NotificationManagerCompat.getEnabledListenerPackages()` 重新读取系统已启用的监听器列表，不假定用户已完成开关。
+4. **HyperOS / MIUI 手动路径**：设置 → 应用管理 → LedgerLite → 通知权限 → 通知访问权限。如设置页无法跳转或不显示 LedgerLite，可先在应用信息中允许「显示悬浮窗」与「后台弹出界面」再试。Android 未提供「后台弹出界面」的标准检测 API，此项需用户手动确认。
+5. **应用通知**：Android 13 及以上未授予时请求 `POST_NOTIFICATIONS`；该权限用于待记账提醒与开机后的权限提醒，拒绝它不影响手动记账。
+6. **开机检查**：`BootReceiver` 响应 `BOOT_COMPLETED`，检查监听是否仍被系统启用；若监听被关闭且应用通知可用，则发送普通提醒。不包含前台服务或常驻保活。
+
+## 构建与安装
+
+环境要求：JDK 17 及以上、Android SDK Platform 35、Build-Tools 35.0.0；Gradle Wrapper 使用 8.10.2。`ANDROID_HOME` 或 `local.properties` 需指向本机 Android SDK。
+
+```bash
+# 单元测试（36 项）
+./gradlew :app:testDebugUnitTest
+
+# 构建 debug / release
+./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
+
+# 连接设备或模拟器后运行仪器测试（13 项）
+./gradlew :app:connectedDebugAndroidTest
+```
+
+Windows PowerShell 的命令前缀为 `.\gradlew.bat`。release 构建需要根目录的 `keystore/ledgerlite-release.jks` 与 `keystore.properties`；这两者不纳入版本控制，需从安全备份恢复，详见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+安装：
+
+```bash
+adb install -r dist/LedgerLite-1.0.1.apk
+```
+
+从 1.0.0 升级时可直接覆盖安装，Room schema 未变化，账本数据保留。其他安装包：
+
+- 1.0.0（历史回退版本）：[dist/LedgerLite-1.0.0.apk](dist/LedgerLite-1.0.0.apk)
+- 公开证书：[dist/LedgerLite-release-cert.pem](dist/LedgerLite-release-cert.pem)
+- 校验和：[dist/SHA256SUMS.txt](dist/SHA256SUMS.txt)
+
+开发测试夹具与数据种子工具仅用于测试环境，使用说明见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+
+## 验证摘要
+
+- JVM 单元测试：**36 / 36 通过**。
+- Android 仪器测试：**13 / 13 通过**（Android 12 / API 32 模拟器；覆盖 Room 聚合查询、Repository 事务与去重、Android MessagingStyle / group summary extras 提取）。
+- 正式版 1.0.1 的构建、覆盖升级、通知识别、待记账确认、统计页面与通知诊断均在 Android 12（API 32）模拟器上完成功能验证；1.0.0 阶段的兼容性验证在 Android 17（API 37）模拟器上完成。
+- 实体设备上的厂商权限页面路径、真实微信 / 支付宝 App 的通知格式与重启后行为，受系统版本和应用版本影响，未包含在上述自动化验证范围内；建议在目标设备上按 [docs/TEST_REPORT.md](docs/TEST_REPORT.md) 的验证清单复核。
+- 详细用例、固定账本聚合对照表、静态检查和残余风险见 [docs/TEST_REPORT.md](docs/TEST_REPORT.md)。
+
+## 已知限制
+
+- 通知格式与关键词随微信 / 支付宝版本变化；解析模板采用保守策略，优先避免把订单号或整数误识别为金额。无法识别的通知会以 LOW 置信度进入队列并提示「金额待填写」，或在没有文本时被忽略。
+- 关键词过滤可能接纳包含支付字样的聊天或营销通知；此类条目仍需用户确认，且不会自动入账。
+- 待记账的原始通知文本保存在本机 SQLite 中，确认或忽略后不会自动清理。诊断记录启用时也保存在应用私有目录，用户可手动清空。
+- 不提供云备份、跨设备同步或应用内导出；卸载应用会清除本机账本。
+- 没有前台服务或保活机制。系统可能因省电策略不绑定监听服务；应用通过权限页、开机检查与通知诊断协助定位此类问题。
+- 图表库内部使用 `Float` 进行绘制；业务金额与统计聚合不经过浮点运算。
+
+## 文档
+
+- [CHANGELOG.md](CHANGELOG.md) — 版本历史与变更说明
+- [docs/TEST_REPORT.md](docs/TEST_REPORT.md) — 自动化测试、发布验证、残余风险与设备验证清单
+- [docs/RELEASE.md](docs/RELEASE.md) — 签名、版本号规则与发布流程
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — 开发测试夹具与数据种子工具
+- [docs/screenshots](docs/screenshots) — 界面与流程截图

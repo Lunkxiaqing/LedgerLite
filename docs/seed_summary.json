@@ -1,0 +1,66 @@
+{
+  "year": 2026,
+  "categories": [
+    {
+      "name": "饮食",
+      "archived": false,
+      "items": [
+        "早饭",
+        "午饭",
+        "晚饭",
+        "外卖",
+        "零食",
+        "其他"
+      ]
+    },
+    {
+      "name": "生活",
+      "archived": false,
+      "items": [
+        "日用品",
+        "交通",
+        "房租",
+        "其他"
+      ]
+    },
+    {
+      "name": "娱乐",
+      "archived": false,
+      "items": [
+        "电影",
+        "游戏",
+        "其他"
+      ]
+    },
+    {
+      "name": "数码",
+      "archived": false,
+      "items": [
+        "耳机",
+        "数据线",
+        "其他"
+      ]
+    },
+    {
+      "name": "学习",
+      "archived": true,
+      "items": [
+        "书籍",
+        "课程",
+        "其他"
+      ]
+    }
+  ],
+  "transactionCount": 42,
+  "monthly": {
+    "2026-12": {
+      "count": 23,
+      "totalCents": 89890
+    },
+    "2026-11": {
+      "count": 19,
+      "totalCents": 251500
+    }
+  },
+  "positiveDecemberCents": 91390
+}

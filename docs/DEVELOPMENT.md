@@ -1,0 +1,101 @@
+# LedgerLite 开发与测试说明
+
+本文档说明开发环境、自动化测试、通知夹具与截图数据工具。正式版安装与验签见 [RELEASE.md](RELEASE.md)，测试结果见 [TEST_REPORT.md](TEST_REPORT.md)。
+
+## 1. 环境要求
+
+- JDK 17 及以上；
+- Android SDK Platform 35、Build-Tools 35.0.0；
+- Gradle Wrapper 8.10.2；
+- 运行仪器测试需要已连接的 Android 设备或模拟器（Android 8.0 及以上；本次验证使用 Android 12 / API 32 与 Android 17 / API 37 模拟器）。
+
+本机 SDK 路径通过 `ANDROID_HOME` 环境变量或未纳入版本控制的 `local.properties` 提供。`local.properties` 不应提交到仓库。
+
+## 2. 构建与自动化测试
+
+```bash
+# JVM 单元测试（36 项）
+./gradlew :app:testDebugUnitTest
+
+# debug / release 构建
+./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
+
+# 连接设备 / 模拟器后的仪器测试（13 项）
+./gradlew :app:connectedDebugAndroidTest
+```
+
+Windows PowerShell 中使用 `.\gradlew.bat`。release 构建需要从安全备份恢复 `keystore/ledgerlite-release.jks` 与 `keystore.properties`；这两个文件被 `.gitignore` 排除，不能提交到仓库。
+
+## 3. 通知测试夹具
+
+`fixture/` 是独立测试模块，不进入正式 APK，也不由 `settings.gradle.kts` 以外的正式构建流程分发。它通过三个 product flavor 提供与真实来源相同的 `applicationId`，用于在干净测试环境中构造通知：
+
+| flavor | applicationId | 来源 |
+|---|---|---|
+| `wechat` | `com.tencent.mm` | 微信 |
+| `alipay` | `com.eg.android.AlipayGphone` | 支付宝 |
+| `other` | `com.ledgerlite.fixture.other` | 非监听来源，用于负向验证 |
+
+构建命令：
+
+```bash
+./gradlew :fixture:assembleWechatDebug
+./gradlew :fixture:assembleAlipayDebug
+./gradlew :fixture:assembleOtherDebug
+```
+
+产物位于 `fixture/build/outputs/apk/<flavor>/debug/fixture-<flavor>-debug.apk`。仓库的 `dist/fixtures/` 中提供了对应预构建 APK。
+
+> **安全警告**：夹具 APK 使用真实来源包名与调试签名。只能在未安装真实微信 / 支付宝的干净测试设备或模拟器上安装；不要安装到装有真实应用或用于日常使用的个人设备上。
+
+### 3.1 发送通知
+
+安装对应 flavor 的夹具后，用 `am start` 触发 `com.ledgerlite.fixture.FixtureActivity`：
+
+```bash
+adb shell "am start -n com.tencent.mm/com.ledgerlite.fixture.FixtureActivity \
+  --es title '微信支付' --es text '已支付 4.00元' --es style bigtext --es tag case-1 --ei id 9401"
+```
+
+参数：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `title` | `微信支付` | 通知标题 |
+| `text` | `已支付¥35.50` | 通知正文 |
+| `style` | `bigtext` | `bigtext`：BigTextStyle；`messaging`：MessagingStyle（标题 + 消息文本）；`summary`：`setGroupSummary(true)` 的分组通知；其他值等同于 `bigtext` |
+| `tag` | `ledgerlite-fixture` | 通知 tag；不同 tag / id 用于构造独立通知 |
+| `id` | `9001` | 通知 id |
+
+注意：含空格参数必须用单引号包裹，且需要确保整条 `am start` 命令作为一个参数传给设备 shell，否则含有空格的值会被错误拆分。
+
+在 Android 13 及以上，若夹具没有发通知权限，需要先授予 `POST_NOTIFICATIONS`；Android 12 及以下不需要该运行时权限。App 的通知监听需要在系统的通知使用权列表中开启。
+
+## 4. 演示数据种子工具
+
+`tools/seed_demo_data.py` 是测试 / 截图辅助工具，不参与 Android 构建，也不随 APK 分发。它通过 adb 拉取已经创建的 debug 数据库，替换账本相关表后推回，因此 Room schema 身份哈希保持一致。
+
+前提条件：
+
+- 设备上已安装 debug 包，并已至少启动过一次，数据库已经创建；
+- 可使用 `adb` 访问设备；
+- 仅用于测试设备，不得对日常使用设备或正式版用户数据运行。
+
+用法：
+
+```bash
+python tools/seed_demo_data.py
+ADB=/path/to/adb LEDGER_PACKAGE=com.ledgerlite.app python tools/seed_demo_data.py
+```
+
+可选环境变量：`ADB`（adb 路径，默认 `adb`）、`LEDGER_PACKAGE`（默认 `com.ledgerlite.app`）、`LEDGER_TZ`（默认 `Asia/Shanghai`）。工具会输出生成的数据摘要；仓库中的 `docs/seed_summary.json` 为该摘要的一份记录。
+
+## 5. 截图与证据命名
+
+- `release-1.0.1-*`：1.0.1 发布验证截图；
+- `release-1.0.0-*`：1.0.0 发布验证截图；
+- `android12-*`：Android 12 / API 32 基线验证截图；
+- `01-*` 至 `24-*`：Android 17 / API 37 基线界面与流程截图。
+
+截图仅作为验证记录，不包含设备标识等硬件信息。测试结果摘要见 [TEST_REPORT.md](TEST_REPORT.md)。

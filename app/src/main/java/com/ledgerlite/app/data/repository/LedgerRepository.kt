@@ -1,0 +1,304 @@
+package com.ledgerlite.app.data.repository
+
+import androidx.room.withTransaction
+import com.ledgerlite.app.data.db.AppDatabase
+import com.ledgerlite.app.data.model.Category
+import com.ledgerlite.app.data.model.Item
+import com.ledgerlite.app.data.model.PendingEntry
+import com.ledgerlite.app.data.model.PendingStatus
+import com.ledgerlite.app.data.model.TransactionEntity
+import com.ledgerlite.app.data.model.TransactionWithDetails
+import com.ledgerlite.app.domain.parser.NotificationParser
+import com.ledgerlite.app.domain.parser.ParsedAmount
+import com.ledgerlite.app.domain.parser.ParseConfidence
+import com.ledgerlite.app.domain.parser.ParseRule
+import com.ledgerlite.app.domain.parser.PaymentNotificationFilter
+import java.security.MessageDigest
+import kotlinx.coroutines.flow.Flow
+
+data class CreatedCategory(
+    val categoryId: Long,
+    val fallbackItemId: Long,
+)
+
+sealed interface RecordResult {
+    data class Success(val transactionId: Long) : RecordResult
+    data class Failure(val message: String) : RecordResult
+}
+
+/**
+ * Single write boundary for notification output, pending queue and formal ledger.
+ * PaymentNotificationListener never inserts a formal transaction itself.
+ */
+class LedgerRepository(
+    private val db: AppDatabase,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val categoryDao = db.categoryDao()
+    private val itemDao = db.itemDao()
+    private val pendingDao = db.pendingEntryDao()
+    private val transactionDao = db.transactionDao()
+
+    fun observeActiveCategories(): Flow<List<Category>> = categoryDao.observeActive()
+    fun observeAllCategories(): Flow<List<Category>> = categoryDao.observeAll()
+    fun observeActiveItems(): Flow<List<Item>> = itemDao.observeActive()
+    fun observeAllItems(): Flow<List<Item>> = itemDao.observeAll()
+    fun observePending(): Flow<List<PendingEntry>> = pendingDao.observePending()
+    fun observePendingCount(): Flow<Int> = pendingDao.observePendingCount()
+    fun observeRecentTransactions(limit: Int = 20): Flow<List<TransactionWithDetails>> =
+        transactionDao.observeRecent(limit)
+    fun observeRangeSummary(startInclusive: Long, endExclusive: Long) =
+        transactionDao.observeRangeSummary(startInclusive, endExclusive)
+
+    suspend fun getActiveCategories(): List<Category> = categoryDao.getActive()
+    suspend fun getActiveItems(categoryId: Long): List<Item> = itemDao.getActiveByCategory(categoryId)
+    suspend fun getItem(id: Long): Item? = itemDao.getById(id)
+    suspend fun getPending(id: Long): PendingEntry? = pendingDao.getById(id)
+
+    /**
+     * Entry point used by the notification listener. It re-checks the package and
+     * keyword gate (defence in depth), runs the pure parser, and inserts only a
+     * PENDING row. Duplicate deliveries of the same notification are ignored.
+     *
+     * @return new pending id, or null when rejected as out-of-scope/duplicate.
+     */
+    suspend fun enqueueNotification(
+        packageName: String,
+        title: String,
+        content: String,
+        notificationKey: String,
+        postTime: Long,
+    ): Long? {
+        if (!PaymentNotificationFilter.shouldProcess(packageName, title, content)) return null
+        val rawText = buildString {
+            if (title.isNotBlank()) append(title.trim())
+            if (title.isNotBlank() && content.isNotBlank()) append('\n')
+            if (content.isNotBlank()) append(content.trim())
+        }
+        val parsed: ParsedAmount = NotificationParser.parse(rawText)
+        val now = clock()
+        val receivedAt = if (postTime > 0L) postTime else now
+        // Stable identity for one notification slot + text. Notification updates often
+        // replace `Notification.when`/postTime while keeping the same key, so postTime
+        // must not be part of the pending-dedupe identity. After the user resolves the
+        // earlier queue row, an identical later notification is allowed to enqueue again.
+        val dedupeKey = sha256("$packageName|$notificationKey|$rawText")
+        val entry = PendingEntry(
+            rawNotificationText = rawText,
+            parsedAmountCents = parsed.amountCents,
+            sourcePackage = packageName,
+            receivedAt = receivedAt,
+            status = PendingStatus.PENDING,
+            parseConfidence = parsed.confidence,
+            parseRule = parsed.rule.name,
+            dedupeKey = dedupeKey,
+        )
+        return db.withTransaction {
+            if (pendingDao.countPendingByDedupeKey(dedupeKey) > 0) {
+                return@withTransaction null
+            }
+            // A grouped notification may produce both a child and a summary carrying the
+            // same paid amount (different notification keys). Suppress that near-simultaneous
+            // sibling while the first row is still PENDING. The bounded window means two
+            // genuinely separate equal-amount payments a little later are still both queued.
+            if (parsed.amountCents != null) {
+                val nearby = pendingDao.countNearbyPendingSameAmount(
+                    sourcePackage = packageName,
+                    amountCents = parsed.amountCents,
+                    fromInclusive = maxOf(0L, receivedAt - NEAR_DUPLICATE_WINDOW_MS),
+                    toInclusive = receivedAt + NEAR_DUPLICATE_WINDOW_MS,
+                    excludingKey = dedupeKey,
+                )
+                if (nearby > 0) return@withTransaction null
+            }
+            pendingDao.insertIgnore(entry).takeIf { it != -1L }
+        }
+    }
+
+    /** Left-swipe ignore. Only a PENDING row can transition to DISMISSED. */
+    suspend fun dismissPending(id: Long): Boolean =
+        pendingDao.dismiss(id, clock()) == 1
+
+    suspend fun createCategory(rawName: String): CreatedCategory {
+        val name = validateName(rawName)
+        return db.withTransaction {
+            if (categoryDao.countActiveWithName(name) > 0) {
+                throw IllegalArgumentException("已有同名分区")
+            }
+            val categoryId = categoryDao.insert(
+                Category(
+                    name = name,
+                    sortOrder = categoryDao.maxSortOrder() + 1,
+                    createdAt = clock(),
+                ),
+            )
+            // Soft fallback so a formal transaction can never have an empty item.
+            // “其他” is protected from rename/archive/delete.
+            val fallbackItemId = itemDao.insert(
+                Item(
+                    categoryId = categoryId,
+                    name = FALLBACK_ITEM_NAME,
+                    sortOrder = FALLBACK_SORT_ORDER,
+                    isFallback = true,
+                    createdAt = clock(),
+                ),
+            )
+            CreatedCategory(categoryId, fallbackItemId)
+        }
+    }
+
+    suspend fun renameCategory(id: Long, rawName: String) {
+        val name = validateName(rawName)
+        val category = categoryDao.getById(id) ?: throw IllegalArgumentException("分区不存在")
+        if (category.isArchived) throw IllegalArgumentException("已归档的分区不能重命名")
+        if (categoryDao.countActiveWithName(name, excludingId = id) > 0) {
+            throw IllegalArgumentException("已有同名分区")
+        }
+        categoryDao.update(category.copy(name = name))
+    }
+
+    suspend fun archiveCategory(id: Long) {
+        val category = categoryDao.getById(id) ?: throw IllegalArgumentException("分区不存在")
+        if (!category.isArchived) categoryDao.setArchived(id, true)
+    }
+
+    suspend fun restoreCategory(id: Long) {
+        val category = categoryDao.getById(id) ?: throw IllegalArgumentException("分区不存在")
+        if (categoryDao.countActiveWithName(category.name, excludingId = id) > 0) {
+            throw IllegalArgumentException("已有同名分区，无法恢复")
+        }
+        categoryDao.setArchived(id, false)
+    }
+
+    suspend fun createItem(categoryId: Long, rawName: String): Long {
+        val name = validateName(rawName)
+        return db.withTransaction {
+            val category = categoryDao.getById(categoryId)
+            if (category == null || category.isArchived) {
+                throw IllegalArgumentException("分区不存在或已归档")
+            }
+            if (itemDao.countActiveWithName(categoryId, name) > 0) {
+                throw IllegalArgumentException("该分区下已有同名条目")
+            }
+            itemDao.insert(
+                Item(
+                    categoryId = categoryId,
+                    name = name,
+                    // Regular items always sort before the protected “其他” fallback.
+                    sortOrder = itemDao.maxRegularSortOrder(categoryId) + 1,
+                    createdAt = clock(),
+                ),
+            )
+        }
+    }
+
+    suspend fun renameItem(id: Long, rawName: String) {
+        val name = validateName(rawName)
+        val item = itemDao.getById(id) ?: throw IllegalArgumentException("条目不存在")
+        if (item.isFallback) throw IllegalArgumentException("「其他」是兜底条目，不能修改")
+        if (item.isArchived) throw IllegalArgumentException("已归档的条目不能重命名")
+        if (itemDao.countActiveWithName(item.categoryId, name, excludingId = id) > 0) {
+            throw IllegalArgumentException("该分区下已有同名条目")
+        }
+        itemDao.update(item.copy(name = name))
+    }
+
+    suspend fun archiveItem(id: Long) {
+        val item = itemDao.getById(id) ?: throw IllegalArgumentException("条目不存在")
+        if (item.isFallback) throw IllegalArgumentException("「其他」是兜底条目，不能归档")
+        if (!item.isArchived) itemDao.setArchived(id, true)
+    }
+
+    suspend fun restoreItem(id: Long) {
+        val item = itemDao.getById(id) ?: throw IllegalArgumentException("条目不存在")
+        if (itemDao.countActiveWithName(item.categoryId, item.name, excludingId = id) > 0) {
+            throw IllegalArgumentException("该分区下已有同名条目，无法恢复")
+        }
+        itemDao.setArchived(id, false)
+    }
+
+    /**
+     * Atomically turns a validated form into a formal transaction. When pendingId is
+     * non-null the queue row must still be PENDING and is marked RESOLVED in the same
+     * SQLite transaction. The notification's receivedAt becomes occurredAt so the
+     * statistics reflect when the payment notification arrived, not when it was filed.
+     */
+    suspend fun recordTransaction(
+        amountCents: Long,
+        categoryId: Long,
+        itemId: Long,
+        note: String,
+        occurredAt: Long = clock(),
+        pendingId: Long? = null,
+    ): RecordResult {
+        if (amountCents == 0L) return RecordResult.Failure("金额必须大于 0")
+        if (note.length > MAX_NOTE_LENGTH) return RecordResult.Failure("细则不能超过 $MAX_NOTE_LENGTH 个字")
+        val now = clock()
+        return db.withTransaction {
+            val category = categoryDao.getById(categoryId)
+            val item = itemDao.getById(itemId)
+            val problem = when {
+                category == null || category.isArchived -> "分区不存在或已归档，请重新选择"
+                item == null || item.isArchived -> "条目不存在或已归档，请重新选择"
+                item.categoryId != categoryId -> "条目与分区不匹配，请重新选择"
+                else -> null
+            }
+            if (problem != null) return@withTransaction RecordResult.Failure(problem)
+
+            if (pendingId != null) {
+                val pending = pendingDao.getById(pendingId)
+                    ?: return@withTransaction RecordResult.Failure("待记账条目不存在")
+                if (pending.status != PendingStatus.PENDING) {
+                    return@withTransaction RecordResult.Failure("该待记账条目已处理")
+                }
+                if (pendingDao.markResolved(pendingId, now) != 1) {
+                    return@withTransaction RecordResult.Failure("该待记账条目已处理")
+                }
+                val txId = transactionDao.insert(
+                    TransactionEntity(
+                        amountCents = amountCents,
+                        categoryId = categoryId,
+                        itemId = itemId,
+                        note = note.trim(),
+                        occurredAt = pending.receivedAt,
+                        createdAt = now,
+                        pendingEntryId = pendingId,
+                    ),
+                )
+                RecordResult.Success(txId)
+            } else {
+                val txId = transactionDao.insert(
+                    TransactionEntity(
+                        amountCents = amountCents,
+                        categoryId = categoryId,
+                        itemId = itemId,
+                        note = note.trim(),
+                        occurredAt = occurredAt,
+                        createdAt = now,
+                    ),
+                )
+                RecordResult.Success(txId)
+            }
+        }
+    }
+
+    private fun validateName(rawName: String): String {
+        val name = rawName.trim()
+        require(name.isNotEmpty()) { "名称不能为空" }
+        require(name.length <= MAX_NAME_LENGTH) { "名称不能超过 $MAX_NAME_LENGTH 个字" }
+        return name
+    }
+
+    private fun sha256(value: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    companion object {
+        const val MAX_NAME_LENGTH = 16
+        const val MAX_NOTE_LENGTH = 100
+        const val FALLBACK_ITEM_NAME = "其他"
+        const val FALLBACK_SORT_ORDER = 1_000
+        const val NEAR_DUPLICATE_WINDOW_MS = 15_000L
+    }
+}

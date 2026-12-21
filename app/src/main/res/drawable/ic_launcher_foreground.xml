@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Wallet body, centered in the adaptive-icon safe zone. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M39,36 H68 A9,9 0 0 1 77,45 V64 A9,9 0 0 1 68,73 H39 A8,8 0 0 1 31,65 V44 A8,8 0 0 1 39,36 Z" />
+    <!-- Three ledger lines. -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40,46 H57"
+        android:strokeColor="#FF2F6B52"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40,54 H54"
+        android:strokeColor="#FF2F6B52"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40,62 H50"
+        android:strokeColor="#FF2F6B52"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.6" />
+    <!-- Clasp. -->
+    <path
+        android:fillColor="#FFD9F3E6"
+        android:pathData="M67,47 H80 A5,5 0 0 1 80,57 H67 Z" />
+    <path
+        android:fillColor="#FF2F6B52"
+        android:pathData="M74,52 m-2.2,0 a2.2,2.2 0 1 0 4.4,0 a2.2,2.2 0 1 0 -4.4,0" />
+</vector>

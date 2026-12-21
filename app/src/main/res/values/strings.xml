@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LedgerLite</string>
+    <string name="pending_alert_channel_name">待记账提醒</string>
+    <string name="pending_alert_channel_description">消费通知进入待记账队列时提醒，不会直接记为流水</string>
+    <string name="permission_reminder_channel_name">通知使用权提醒</string>
+    <string name="permission_reminder_channel_description">开机后发现通知使用权被关闭时，提醒重新开启</string>
+</resources>

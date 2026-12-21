@@ -1,0 +1,125 @@
+# LedgerLite 发布与签名规范
+
+## 当前正式版
+
+| 字段 | 值 |
+|---|---|
+| versionName | `1.0.1` |
+| versionCode | `2` |
+| 应用包名 | `com.ledgerlite.app` |
+| APK | `dist/LedgerLite-1.0.1.apk` |
+| APK 大小 | 1,868,961 bytes |
+| APK SHA-256 | `5087317F37F88B0B3850BA61C7B6D42C439167135D268450531C2A7625BF8846` |
+| 构建类型 | `release`：R8 代码压缩 / 资源压缩，`isDebuggable=false`，不含调试工具 Activity |
+| 签名 | 独立 release 密钥，APK Signature Scheme v2，RSA 4096 |
+| 签名证书 DN | `CN=LedgerLite, OU=Mobile, O=LedgerLite, L=Unknown, ST=Unknown, C=CN` |
+| 签名证书 SHA-256 | `f30a343a8c6e80a47af746f814b1c346ec5c60f8de43fe78540a412210308929` |
+| 公开证书 | `dist/LedgerLite-release-cert.pem`（仅公钥） |
+
+验证命令：
+
+```bash
+apksigner verify --verbose --print-certs dist/LedgerLite-1.0.1.apk
+sha256sum dist/LedgerLite-1.0.1.apk
+```
+
+Windows 环境可使用 `Get-FileHash dist\LedgerLite-1.0.1.apk -Algorithm SHA256`。`apksigner` 位于 Android SDK 的 `build-tools/35.0.0/`。
+
+## 历史版本
+
+| 版本 | versionCode | APK | SHA-256 |
+|---|---:|---|---|
+| 1.0.1 | 2 | `dist/LedgerLite-1.0.1.apk` | `5087317F37F88B0B3850BA61C7B6D42C439167135D268450531C2A7625BF8846` |
+| 1.0.0 | 1 | `dist/LedgerLite-1.0.0.apk` | `F160D2123CC9F17697428318456E44F585D911DEA6C1C3FB5D26B7C1BA07086F` |
+
+1.0.1 与 1.0.0 使用同一 release 证书，已安装 1.0.0 的设备可以直接覆盖安装 1.0.1。Room schema 未变化，账本数据保留。`dist/LedgerLite-1.0.0.apk` 保留在 `dist/` 供回退使用。
+
+## 版本号规则
+
+每个对外发布的构建必须同时递增 `versionCode` 与 `versionName`，不能只改代码而不改版本号。
+
+| 字段 | 规则 |
+|---|---|
+| `versionCode` | 单调整数；每个对外发布的构建 +1，不得重复或回退，即使 `versionName` 未变化。 |
+| `versionName` | `MAJOR.MINOR.PATCH` 语义化版本。 |
+| 记录 | 在 [CHANGELOG.md](../CHANGELOG.md) 中新增对应版本的日期、变更、兼容性说明与验证结果，并同步更新本文档及 `dist/SHA256SUMS.txt`。 |
+
+语义化版本建议：
+
+- **PATCH**（如 `1.0.0 → 1.0.1`）：缺陷修复、文案 / 兼容性小改动；
+- **MINOR**（如 `1.0.0 → 1.1.0`）：向后兼容的新功能或体验改进；
+- **MAJOR**（如 `1.0.0 → 2.0.0`）：数据结构 / 存储语义、统计口径或已有功能行为发生不兼容变化。
+
+两个字段位于 [app/build.gradle.kts](../app/build.gradle.kts) 的 `defaultConfig`。当前值：
+
+```kotlin
+versionCode = 2
+versionName = "1.0.1"
+```
+
+### 每次发布的检查清单
+
+1. 确认变更范围与缺陷记录；涉及金额、通知解析、统计口径、Room schema、权限或导出的改动必须补充对应测试。
+2. 递增 `versionCode`，按语义化版本更新 `versionName`，更新 `CHANGELOG.md`。
+3. 如修改 Room 实体或查询结构：递增数据库版本，编写非破坏性迁移与迁移测试；生产构建不得使用 `fallbackToDestructiveMigration()` 清除数据。
+4. 执行 `:app:testDebugUnitTest`、`:app:connectedDebugAndroidTest`，并检查测试结果与本次改动相符。
+5. 构建 release APK，并核对：
+   - `versionCode` / `versionName`；
+   - 不包含 `android:debuggable`；
+   - 不包含 `INTERNET`；权限仅为 `POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`SYSTEM_ALERT_WINDOW` 及 AndroidX 生成的本地签名级接收器权限；
+   - 不包含 `PreviewActivity`、`androidx.activity.ComponentActivity` 等调试组件；
+   - `apksigner verify` 通过；证书 SHA-256 与本文档一致。
+6. 在 Android 12 及以上模拟器或目标设备上覆盖安装，完成首次启动、权限引导、记账、统计、通知入队与确认流程；记录结果到 [TEST_REPORT.md](TEST_REPORT.md)。
+7. 复制发布文件为 `dist/LedgerLite-<versionName>.apk`，重新生成 `dist/SHA256SUMS.txt`，并更新本文档、README 与测试报告。
+8. 不在仓库、压缩包或聊天中提供 `keystore/`、`keystore.properties`。
+
+## 签名材料
+
+- 密钥库：`keystore/ledgerlite-release.jks`（PKCS12，alias `ledgerlite`，RSA 4096，有效期 10000 天）
+- 口令与别名：根目录 `keystore.properties`（`storeFile`、`storePassword`、`keyAlias`、`keyPassword`）
+- 两者已被 `.gitignore` 排除，必须分别安全备份（如密码管理器与离线备份）。密钥库不能提交到公开仓库，也不能提交到任何公开的源代码归档。
+- `keystore.properties` 不存在时，`assembleRelease` / `bundleRelease` 构建任务会明确失败，不会生成未签名包；`assembleDebug` 不需要 release 签名材料。
+- 丢失 release 密钥后，不能用新签名覆盖已安装的正式版。用户只能卸载旧版后重新安装，而 LedgerLite 不提供云备份或导出，卸载会清除本机账本。因此密钥与账本的备份同等重要。
+
+## 构建与发布产物
+
+```bash
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleRelease
+# 输出：app/build/outputs/apk/release/app-release.apk
+```
+
+- 正式分发文件：`dist/LedgerLite-<versionName>.apk`
+- 公开证书：`dist/LedgerLite-release-cert.pem`
+- 校验和：`dist/SHA256SUMS.txt`
+- 开发 / 自动化调试包：`dist/debug/LedgerLite-debug.apk`
+- 通知测试夹具：`dist/fixtures/`（仅供干净测试环境）
+- 不随正式 APK 分发：`fixture/`、`tools/seed_demo_data.py`、`keystore/`、`keystore.properties`
+
+`dist/debug/LedgerLite-debug.apk` 使用调试证书且 `debuggable=true`，不属于正式分发版本。`dist/fixtures/` 的 APK 使用真实来源包名与调试签名，仅用于没有安装真实微信 / 支付宝的测试设备；不要在装有真实微信 / 支付宝的个人设备上安装，也不要在日常设备上安装。
+
+## 面向缺陷反馈的迭代流程
+
+1. 根据正式版收集的缺陷报告确定复现步骤、版本号、症状与预期结果；不要索取整机调试日志、数据库文件或未脱敏的支付通知。
+2. 复现并分级，修复后补充测试。
+3. 按版本规则递增 `versionCode` 与 `versionName`，更新 `CHANGELOG.md`。
+4. 使用同一 release 密钥构建；重新执行签名、权限、调试组件检查与至少一条设备端功能验证。
+5. 交付新的 APK 与 SHA-256。测试者通过覆盖安装保留本机账本，只有签名不同时才需要卸载。
+6. 如缺陷与第三方通知模板相关：确认金额属于 LOW / 待填写、错误金额还是完全未入队，补充脱敏后的真实模板到 `NotificationParserTest`，再调整解析规则；不要针对单一文本硬编码「全版本支持」结论。
+
+## 版本验证摘要
+
+### 1.0.1 — 微信支付通知漏记修复
+
+- 修复 `FLAG_GROUP_SUMMARY` 被无条件跳过的问题；扩展通知文本读取到 MessagingStyle 与其他公开 extras；归一化 NBSP / 全角空格；增加 ±15 秒同来源、同金额 PENDING 兄弟去重。
+- 新增默认关闭的「权限与隐私 → 通知诊断」，用于反馈漏记场景。
+- 版本：versionName 1.0.1 / versionCode 2。
+- 验证：JVM 36/36；Android 仪器测试 13/13（Android 12 / API 32 模拟器）；1.0.0 → 1.0.1 覆盖升级后账本数据保留；精确文案、MessagingStyle、group summary 入队与通知诊断均通过验证。详见 [TEST_REPORT.md](TEST_REPORT.md)。
+
+### 1.0.0 — 首个正式版
+
+- 版本：versionName 1.0.0 / versionCode 1；Room schema version 1。
+- 实现完全本机的通知监听、待记账队列、分区 / 条目、自定义记账键盘、统计图表、权限引导与开机检查。
+- 正式版使用独立 release 密钥签名，启用 R8 与资源压缩；无 `INTERNET` 权限。
+- 验证：JVM 29/29；Android 仪器测试 10/10；Android 12（API 32）与 Android 17（API 37）模拟器端到端功能验证。
+- 详细结果与残余风险见 [TEST_REPORT.md](TEST_REPORT.md)。

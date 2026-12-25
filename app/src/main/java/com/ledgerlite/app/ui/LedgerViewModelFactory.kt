@@ -40,6 +40,8 @@ class LedgerViewModelFactory(
             modelClass.isAssignableFrom(PermissionsViewModel::class.java) -> PermissionsViewModel(
                 permissionRepository = container.permissionRepository,
                 diagnosticsStore = container.notificationDiagnostics,
+                preferencesRepository = container.preferencesRepository,
+                listenerGuard = container.listenerGuard,
             )
             else -> error("Unknown ViewModel class: ${modelClass.name}")
         }

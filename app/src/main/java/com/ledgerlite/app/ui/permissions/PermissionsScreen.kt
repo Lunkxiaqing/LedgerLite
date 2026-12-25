@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Info
@@ -110,6 +111,10 @@ fun PermissionsRoute(
         onShowDiagnostics = viewModel::showDiagnostics,
         onDismissDiagnostics = viewModel::dismissDiagnostics,
         onClearDiagnostics = viewModel::clearDiagnostics,
+        onGuardEnabledChange = viewModel::setGuardEnabled,
+        onOpenAutoStartSettings = { SettingsNavigator.openAutoStartSettings(context) },
+        onOpenPowerSavingSettings = { SettingsNavigator.openPowerSavingSettings(context) },
+        onOpenAppDetailsSettings = { SettingsNavigator.openAppDetailsSettings(context) },
     )
 }
 
@@ -128,6 +133,10 @@ fun PermissionsScreen(
     onShowDiagnostics: () -> Unit,
     onDismissDiagnostics: () -> Unit,
     onClearDiagnostics: () -> Unit,
+    onGuardEnabledChange: (Boolean) -> Unit,
+    onOpenAutoStartSettings: () -> Unit,
+    onOpenPowerSavingSettings: () -> Unit,
+    onOpenAppDetailsSettings: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -158,6 +167,18 @@ fun PermissionsScreen(
                 ListenerCard(
                     enabled = state.snapshot.listenerEnabled,
                     onOpenListenerSettings = onOpenListenerSettings,
+                )
+            }
+            item {
+                GuardCard(
+                    guardEnabled = state.guardEnabled,
+                    guardRunning = state.guardRunning,
+                    listenerEnabled = state.snapshot.listenerEnabled,
+                    listenerConnected = state.diagnostics.listenerConnected,
+                    onGuardEnabledChange = onGuardEnabledChange,
+                    onOpenAutoStartSettings = onOpenAutoStartSettings,
+                    onOpenPowerSavingSettings = onOpenPowerSavingSettings,
+                    onOpenAppDetailsSettings = onOpenAppDetailsSettings,
                 )
             }
             item {
@@ -421,6 +442,156 @@ private fun ListenerCard(enabled: Boolean, onOpenListenerSettings: () -> Unit) {
     }
 }
 
+/**
+ * The user-facing switch for ListenerGuardService plus the OEM steps it depends on.
+ * The status pills read live state: the service's onCreate/onDestroy flag and the
+ * listener's own connect/disconnect callbacks.
+ */
+@Composable
+private fun GuardCard(
+    guardEnabled: Boolean,
+    guardRunning: Boolean,
+    listenerEnabled: Boolean,
+    listenerConnected: Boolean,
+    onGuardEnabledChange: (Boolean) -> Unit,
+    onOpenAutoStartSettings: () -> Unit,
+    onOpenPowerSavingSettings: () -> Unit,
+    onOpenAppDetailsSettings: () -> Unit,
+) {
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PermissionIcon(Icons.Outlined.Bolt)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 12.dp),
+                ) {
+                    Text(
+                        text = "后台常驻保护",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "自启动权限的用途 · 不联网",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = guardEnabled,
+                    onCheckedChange = onGuardEnabledChange,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.ledgerlite.app.ui.common.StatusPill(
+                    text = if (guardRunning) "守护运行中" else "守护未运行",
+                    enabled = guardRunning,
+                )
+                com.ledgerlite.app.ui.common.StatusPill(
+                    text = if (listenerConnected) "监听已连接" else "监听未连接",
+                    enabled = listenerConnected,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = if (guardEnabled) {
+                    "LedgerLite 用一条静音的常驻通知保持后台运行，让系统始终把微信 / 支付宝的消费通知交给它：付款后立即进入待记账并发送提醒，不需要再打开应用。每 10 分钟还会检查一次监听是否在线，并补捞仍留在通知栏里的消费通知。关闭开关即停止。"
+                } else {
+                    "保护已关闭。系统随时可能回收后台进程，付款通知要等你打开应用后才会被记入待记账；通知栏被清空的那几笔会丢失。"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!listenerEnabled) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "先开启上面的通知使用权，守护服务才会启动。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "HyperOS / MIUI 必做设置",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    GuardSettingRow(
+                        title = "自启动管理 → 允许 LedgerLite",
+                        detail = "没有它，开机拉起和守护服务的自动重启都不会生效。",
+                        onAction = onOpenAutoStartSettings,
+                    )
+                    GuardSettingRow(
+                        title = "省电策略 → 无限制",
+                        detail = "在应用信息 → 省电策略中选择；智能限制会在锁屏后回收进程。",
+                        onAction = onOpenPowerSavingSettings,
+                    )
+                    Text(
+                        "可选：在最近任务里下拉 LedgerLite 卡片加锁，避免一键清理时被结束。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "厂商页面没有统一入口，跳转会尽力尝试。",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = onOpenAppDetailsSettings) {
+                    Text("查看应用信息")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuardSettingRow(
+    title: String,
+    detail: String,
+    onAction: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        FilledTonalButton(onClick = onAction) {
+            Text("去设置")
+        }
+    }
+}
+
 @Composable
 private fun AppNotificationCard(
     postGranted: Boolean,
@@ -545,6 +716,7 @@ private fun CloseInstructionsCard() {
         rows = listOf(
             "按上面的路径进入「通知访问权限」，关闭 LedgerLite 的开关即可停止读取通知。",
             "关闭后自动记账会暂停；已保存的正式流水、待记账条目和分区/条目都不会被删除。",
+            "「后台常驻保护」可以单独关闭；通知使用权被关闭后，守护服务也会随之停止。",
             "再次开启时仍由系统设置页决定，LedgerLite 不会自动帮你打开。",
         ),
     )

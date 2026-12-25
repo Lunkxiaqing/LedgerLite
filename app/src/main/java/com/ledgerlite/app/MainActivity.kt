@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ledgerlite.app.service.LedgerNotifications
+import com.ledgerlite.app.service.PaymentNotificationListener
 import com.ledgerlite.app.ui.AppViewModel
 import com.ledgerlite.app.ui.ExternalAction
 import com.ledgerlite.app.ui.LedgerLiteRoot
@@ -42,6 +43,15 @@ class MainActivity : ComponentActivity() {
                 LedgerLiteRoot(factory = factory, appViewModel = appViewModel)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The Activity is visible: this is the one moment a foreground service start is
+        // guaranteed to be allowed on every Android version.
+        (application as LedgerLiteApplication).container.listenerGuard.startIfEnabled()
+        // The queue card is on screen, so recovered notifications need no alert.
+        PaymentNotificationListener.requestCatchUp(notify = false)
     }
 
     override fun onNewIntent(intent: Intent) {

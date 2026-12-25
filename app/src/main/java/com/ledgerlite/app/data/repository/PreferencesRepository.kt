@@ -21,11 +21,16 @@ data class LedgerPreferences(
     val onboardingCompleted: Boolean = false,
     val lastCategoryId: Long? = null,
     val lastUsedItemByCategory: Map<Long, Long> = emptyMap(),
+    /**
+     * Whether the foreground guard may keep the notification listener bound. It only
+     * takes effect while the system's notification access is granted as well.
+     */
+    val listenerGuardEnabled: Boolean = true,
 )
 
 /**
- * Only small UI conveniences are stored here: first-launch acknowledgement and the
- * last-used category/item. Money and notification contents live in Room only.
+ * First-launch acknowledgement, the last-used category/item and the user's
+ * keep-alive choice live here. Money and notification contents live in Room only.
  */
 class PreferencesRepository(context: Context) {
     private val dataStore = context.applicationContext.ledgerDataStore
@@ -48,11 +53,16 @@ class PreferencesRepository(context: Context) {
                 onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
                 lastCategoryId = prefs[KEY_LAST_CATEGORY],
                 lastUsedItemByCategory = lastItems,
+                listenerGuardEnabled = prefs[KEY_LISTENER_GUARD_ENABLED] ?: true,
             )
         }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
         dataStore.edit { it[KEY_ONBOARDING_COMPLETED] = completed }
+    }
+
+    suspend fun setListenerGuardEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_LISTENER_GUARD_ENABLED] = enabled }
     }
 
     suspend fun setLastCategoryId(categoryId: Long?) {
@@ -72,5 +82,7 @@ class PreferencesRepository(context: Context) {
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         private val KEY_LAST_CATEGORY = longPreferencesKey("last_category_id")
         private const val LAST_ITEM_PREFIX = "last_item_"
+        // Absent on installs made before 1.1.0; those default to guard enabled.
+        private val KEY_LISTENER_GUARD_ENABLED = booleanPreferencesKey("listener_guard_enabled")
     }
 }

@@ -28,8 +28,8 @@ android {
         targetSdk = 35
         // 发布纪律：每次迭代必须同时递增 versionCode（单调递增整数）和
         // versionName（SemVer）。历史版本与规则见 CHANGELOG.md / docs/RELEASE.md。
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true

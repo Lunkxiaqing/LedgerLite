@@ -5,4 +5,9 @@
     <string name="pending_alert_channel_description">消费通知进入待记账队列时提醒，不会直接记为流水</string>
     <string name="permission_reminder_channel_name">通知使用权提醒</string>
     <string name="permission_reminder_channel_description">开机后发现通知使用权被关闭时，提醒重新开启</string>
+    <string name="guard_channel_name">后台保护状态</string>
+    <string name="guard_channel_description">常驻显示，表示自动记账正在后台监听微信 / 支付宝的消费通知；静音，不弹出横幅</string>
+    <string name="guard_notification_title">自动记账保护中</string>
+    <string name="guard_notification_text">正在后台监听微信、支付宝的消费通知，付款后无需打开应用即可入队提醒</string>
+    <string name="guard_notification_action_stop">关闭保护</string>
 </resources>

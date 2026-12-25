@@ -13,16 +13,19 @@ import com.ledgerlite.app.domain.parser.MoneyParser
 import com.ledgerlite.app.domain.parser.PaymentNotificationFilter
 
 /**
- * Local-only notification helpers. These are ordinary notifications (not a foreground
- * service, no popup window) and never insert or confirm a transaction.
+ * Local-only notification helpers. The pending / permission alerts are ordinary
+ * notifications (no popup window) and never insert or confirm a transaction. The
+ * guard notification is the mandatory visible part of ListenerGuardService.
  */
 object LedgerNotifications {
     const val CHANNEL_PENDING = "pending_queue_alerts"
     const val CHANNEL_PERMISSION = "listener_permission_reminder"
+    const val CHANNEL_GUARD = "listener_guard_status"
     const val ACTION_OPEN_PENDING = "com.ledgerlite.app.action.OPEN_PENDING"
     const val ACTION_OPEN_PERMISSIONS = "com.ledgerlite.app.action.OPEN_PERMISSIONS"
     private const val PENDING_NOTIFICATION_BASE = 20_000
     private const val PERMISSION_NOTIFICATION_ID = 10_001
+    const val GUARD_NOTIFICATION_ID = 10_002
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -41,7 +44,49 @@ object LedgerNotifications {
         ).apply {
             description = context.getString(R.string.permission_reminder_channel_description)
         }
-        manager.createNotificationChannels(listOf(pendingChannel, permissionChannel))
+        // Silent and low priority: it is a status indicator, not something to alert about.
+        val guardChannel = NotificationChannel(
+            CHANNEL_GUARD,
+            context.getString(R.string.guard_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = context.getString(R.string.guard_channel_description)
+            setShowBadge(false)
+        }
+        manager.createNotificationChannels(listOf(pendingChannel, permissionChannel, guardChannel))
+    }
+
+    /** The persistent, silent notification that keeps ListenerGuardService in the foreground. */
+    fun buildGuardNotification(context: Context): android.app.Notification {
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            2004,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_GUARD)
+            .setSmallIcon(R.drawable.ic_stat_ledger)
+            .setContentTitle(context.getString(R.string.guard_notification_title))
+            .setContentText(context.getString(R.string.guard_notification_text))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(context.getString(R.string.guard_notification_text)))
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setContentIntent(contentIntent)
+            .addAction(
+                0,
+                context.getString(R.string.guard_notification_action_stop),
+                ListenerGuardService.stopIntent(context),
+            )
+            // Without this Android 12+ defers the notification by ~10 seconds.
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
     }
 
     fun showPendingAlert(

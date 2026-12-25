@@ -3,11 +3,14 @@
 
     <!--
       隐私红线：本应用不声明 android.permission.INTERNET，也不使用任何联网依赖。
-      下面三个权限全部用于本机记账/通知/引导，不涉及网络。
+      下面五个权限全部用于本机记账/通知/引导，不涉及网络。
     -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 后台常驻保护：让通知监听在后台保持绑定所需的普通级权限。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- 仅用于判断系统设置页/权限页是否存在，以便做 Intent 降级。 -->
     <queries>
@@ -23,10 +26,17 @@
         <intent>
             <action android:name="android.settings.APP_NOTIFICATION_SETTINGS" />
         </intent>
-        <intent>
-            <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
-        </intent>
-    </queries>
+            <intent>
+                <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
+            </intent>
+            <!-- HyperOS / MIUI 的自启动与省电策略页没有公开标准入口，仅作尽力跳转；失败回退应用信息页。 -->
+            <intent>
+                <action android:name="miui.intent.action.OP_AUTO_START" />
+            </intent>
+            <intent>
+                <action android:name="miui.intent.action.POWER_HIDE_MODE_APP_LIST" />
+            </intent>
+        </queries>
 
     <application
         android:name=".LedgerLiteApplication"
@@ -73,13 +83,28 @@
             </intent-filter>
         </service>
 
-        <!-- 开机只做一次状态检查，不发前台服务、不常驻保活。 -->
+        <!--
+          前台守护服务：只负责让进程（以及系统绑定在上面的通知监听）在后台存活，
+          并定时提醒监听补捞 / 重绑。不做记账、不联网。
+          specialUse 是侧载应用在不适用其它前台服务类型时的标准类型。
+        -->
+        <service
+            android:name=".service.ListenerGuardService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user-granted notification listener bound so payment notifications are captured while the app is in the background" />
+        </service>
+
+        <!-- 开机 / 覆盖安装后拉起守护并请求重绑；不轮询、不常驻额外的定时任务。 -->
         <receiver
             android:name=".service.BootReceiver"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
     </application>

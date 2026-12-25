@@ -4,12 +4,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ledgerlite.app.data.repository.PermissionRepository
 import com.ledgerlite.app.data.repository.PermissionSnapshot
+import com.ledgerlite.app.data.repository.PreferencesRepository
 import com.ledgerlite.app.service.DiagnosticsSnapshot
+import com.ledgerlite.app.service.ListenerGuardController
+import com.ledgerlite.app.service.ListenerGuardService
 import com.ledgerlite.app.service.NotificationDiagnosticsStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -29,11 +35,16 @@ data class PermissionsUiState(
     val showOverlayFallback: Boolean = false,
     val notice: String? = null,
     val diagnostics: DiagnosticsUiState = DiagnosticsUiState(),
+    /** The user's keep-alive choice (DataStore); the service only runs when it is true. */
+    val guardEnabled: Boolean = true,
+    val guardRunning: Boolean = false,
 )
 
 class PermissionsViewModel(
     private val permissionRepository: PermissionRepository,
     private val diagnosticsStore: NotificationDiagnosticsStore,
+    preferencesRepository: PreferencesRepository,
+    private val listenerGuard: ListenerGuardController,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(PermissionsUiState())
     val uiState: StateFlow<PermissionsUiState> = _uiState.asStateFlow()
@@ -42,6 +53,14 @@ class PermissionsViewModel(
 
     init {
         refreshDiagnosticsStatus()
+        viewModelScope.launch {
+            preferencesRepository.preferences
+                .map { it.listenerGuardEnabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    _uiState.update { it.copy(guardEnabled = enabled) }
+                }
+        }
     }
 
     /** Called on every ON_RESUME and by the refresh button / permission result callbacks. */
@@ -51,9 +70,12 @@ class PermissionsViewModel(
         val returnedWithAccess = waitingForListenerReturn && snapshot.listenerEnabled
         val newlyEnabled = snapshot.listenerEnabled && !_uiState.value.snapshot.listenerEnabled
         waitingForListenerReturn = false
+        // Without notification access the guard would only keep an idle process alive.
+        listenerGuard.stopIfListenerDisabled()
         _uiState.update { current ->
             current.copy(
                 snapshot = snapshot,
+                guardRunning = ListenerGuardService.isRunning,
                 showOverlayFallback = if (snapshot.listenerEnabled) {
                     false
                 } else {
@@ -90,6 +112,20 @@ class PermissionsViewModel(
 
     fun dismissNotice() {
         _uiState.update { it.copy(notice = null) }
+    }
+
+    fun setGuardEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            listenerGuard.setEnabled(enabled)
+            // The service is created asynchronously; give it a moment before reporting.
+            delay(400)
+            _uiState.update {
+                it.copy(
+                    guardEnabled = enabled,
+                    guardRunning = if (enabled) ListenerGuardService.isRunning else false,
+                )
+            }
+        }
     }
 
     fun setDiagnosticsEnabled(enabled: Boolean) {

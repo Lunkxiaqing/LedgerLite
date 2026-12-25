@@ -34,4 +34,8 @@ object TimeFormat {
         val date = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
         return "${date.monthValue}月${date.dayOfMonth}日"
     }
+
+    /** 20:15 — for rows that already sit under a date separator. */
+    fun clockTime(millis: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        Instant.ofEpochMilli(millis).atZone(zone).format(timeFormatter)
 }

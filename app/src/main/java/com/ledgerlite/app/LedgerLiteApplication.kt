@@ -11,5 +11,8 @@ class LedgerLiteApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         LedgerNotifications.ensureChannels(this)
+        // When the system starts this process to bind the listener, the guard may be
+        // refused (background start); it is retried from the Activity and on boot.
+        container.listenerGuard.startIfEnabled()
     }
 }

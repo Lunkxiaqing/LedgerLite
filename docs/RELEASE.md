@@ -4,12 +4,12 @@
 
 | 字段 | 值 |
 |---|---|
-| versionName | `1.0.1` |
-| versionCode | `2` |
+| versionName | `1.1.0` |
+| versionCode | `3` |
 | 应用包名 | `com.ledgerlite.app` |
-| APK | `dist/LedgerLite-1.0.1.apk` |
-| APK 大小 | 1,868,961 bytes |
-| APK SHA-256 | `5087317F37F88B0B3850BA61C7B6D42C439167135D268450531C2A7625BF8846` |
+| APK | `dist/LedgerLite-1.1.0.apk` |
+| APK 大小 | 1,888,009 bytes |
+| APK SHA-256 | `9723CA62A9B3EE0061D494A20F1FEBA59F98C886E72D8F0FFAA57927ED92997B` |
 | 构建类型 | `release`：R8 代码压缩 / 资源压缩，`isDebuggable=false`，不含调试工具 Activity |
 | 签名 | 独立 release 密钥，APK Signature Scheme v2，RSA 4096 |
 | 签名证书 DN | `CN=LedgerLite, OU=Mobile, O=LedgerLite, L=Unknown, ST=Unknown, C=CN` |
@@ -19,20 +19,21 @@
 验证命令：
 
 ```bash
-apksigner verify --verbose --print-certs dist/LedgerLite-1.0.1.apk
-sha256sum dist/LedgerLite-1.0.1.apk
+apksigner verify --verbose --print-certs dist/LedgerLite-1.1.0.apk
+sha256sum dist/LedgerLite-1.1.0.apk
 ```
 
-Windows 环境可使用 `Get-FileHash dist\LedgerLite-1.0.1.apk -Algorithm SHA256`。`apksigner` 位于 Android SDK 的 `build-tools/35.0.0/`。
+Windows 环境可使用 `Get-FileHash dist\LedgerLite-1.1.0.apk -Algorithm SHA256`。`apksigner` 位于 Android SDK 的 `build-tools/35.0.0/`。
 
 ## 历史版本
 
 | 版本 | versionCode | APK | SHA-256 |
 |---|---:|---|---|
+| 1.1.0 | 3 | `dist/LedgerLite-1.1.0.apk` | `9723CA62A9B3EE0061D494A20F1FEBA59F98C886E72D8F0FFAA57927ED92997B` |
 | 1.0.1 | 2 | `dist/LedgerLite-1.0.1.apk` | `5087317F37F88B0B3850BA61C7B6D42C439167135D268450531C2A7625BF8846` |
 | 1.0.0 | 1 | `dist/LedgerLite-1.0.0.apk` | `F160D2123CC9F17697428318456E44F585D911DEA6C1C3FB5D26B7C1BA07086F` |
 
-1.0.1 与 1.0.0 使用同一 release 证书，已安装 1.0.0 的设备可以直接覆盖安装 1.0.1。Room schema 未变化，账本数据保留。`dist/LedgerLite-1.0.0.apk` 保留在 `dist/` 供回退使用。
+1.1.0、1.0.1 与 1.0.0 使用同一 release 证书，已安装任一旧版本的设备都可以直接覆盖安装 1.1.0（`adb install -r`，不要先卸载）。Room schema 自 1.0.0 起未变化，账本数据保留；覆盖安装后 `MY_PACKAGE_REPLACED` 会自动重新拉起后台常驻保护。`dist/LedgerLite-1.0.1.apk` 与 `dist/LedgerLite-1.0.0.apk` 保留在 `dist/` 供回退使用（回退到更低的 versionCode 需要先卸载，会清除本机账本）。
 
 ## 版本号规则
 
@@ -53,8 +54,8 @@ Windows 环境可使用 `Get-FileHash dist\LedgerLite-1.0.1.apk -Algorithm SHA25
 两个字段位于 [app/build.gradle.kts](../app/build.gradle.kts) 的 `defaultConfig`。当前值：
 
 ```kotlin
-versionCode = 2
-versionName = "1.0.1"
+versionCode = 3
+versionName = "1.1.0"
 ```
 
 ### 每次发布的检查清单
@@ -66,8 +67,8 @@ versionName = "1.0.1"
 5. 构建 release APK，并核对：
    - `versionCode` / `versionName`；
    - 不包含 `android:debuggable`；
-   - 不包含 `INTERNET`；权限仅为 `POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`SYSTEM_ALERT_WINDOW` 及 AndroidX 生成的本地签名级接收器权限；
-   - 不包含 `PreviewActivity`、`androidx.activity.ComponentActivity` 等调试组件；
+   - 不包含 `INTERNET`；权限仅为 `POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`SYSTEM_ALERT_WINDOW`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE` 及 AndroidX 生成的本地签名级接收器权限；
+   - 不包含 `PreviewActivity`、`androidx.activity.ComponentActivity` 等调试组件；`ListenerGuardService` 不导出且 `foregroundServiceType="specialUse"`；
    - `apksigner verify` 通过；证书 SHA-256 与本文档一致。
 6. 在 Android 12 及以上模拟器或目标设备上覆盖安装，完成首次启动、权限引导、记账、统计、通知入队与确认流程；记录结果到 [TEST_REPORT.md](TEST_REPORT.md)。
 7. 复制发布文件为 `dist/LedgerLite-<versionName>.apk`，重新生成 `dist/SHA256SUMS.txt`，并更新本文档、README 与测试报告。
@@ -108,6 +109,18 @@ versionName = "1.0.1"
 6. 如缺陷与第三方通知模板相关：确认金额属于 LOW / 待填写、错误金额还是完全未入队，补充脱敏后的真实模板到 `NotificationParserTest`，再调整解析规则；不要针对单一文本硬编码「全版本支持」结论。
 
 ## 版本验证摘要
+
+### 1.1.0 — 后台捕获、补捞与首页统计 / 分组
+
+- 新增前台守护服务 `ListenerGuardService`（specialUse）、监听连接 / 回到前台 / 定时的补捞、断线后的 `requestRebind()`、权限页「后台常驻保护」卡片；新增首页净支出的今日 / 本周 / 本月切换与最近流水的年份 → 日期分组。
+- 版本：versionName 1.1.0 / versionCode 3；Room schema 仍为 version 1。
+- 验证：JVM 50/50；Android 仪器测试 14/14（MuMu 模拟器，Android 12 / API 32）；1.0.1 → 1.1.0 覆盖升级后账本数据与通知使用权授权保留；后台实时捕获、重连补捞（不重复入队）、进程被结束后自动恢复、覆盖更新后自动拉起守护、周期切换与日期分组均通过验证。详见 [TEST_REPORT.md](TEST_REPORT.md)。
+
+### 1.1.0 升级须知
+
+- 覆盖安装后新增两个普通级权限，无需用户额外授予。
+- 后台常驻保护默认开启（仅当通知使用权已开启时才会实际运行），会在通知栏留下一条静音的常驻通知；可在「权限与隐私 → 后台常驻保护」或通知上的「关闭保护」停止。
+- HyperOS / MIUI 设备需在系统设置中允许自启动并将省电策略设为「无限制」，守护的开机拉起与自动重启才会生效。
 
 ### 1.0.1 — 微信支付通知漏记修复
 

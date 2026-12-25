@@ -71,6 +71,35 @@ object SettingsNavigator {
         return startSafely(context, intent)
     }
 
+    /**
+     * HyperOS / MIUI "自启动管理". There is no public Settings action for it; the OEM
+     * page is reached by its well-known implicit action and falls back to the app
+     * details page on any other ROM or when the OEM blocks the jump.
+     */
+    fun openAutoStartSettings(context: Context): Boolean {
+        val intent = Intent(ACTION_MIUI_AUTO_START).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(context.packageManager) != null && startSafely(context, intent)) {
+            return true
+        }
+        return openAppDetailsSettings(context)
+    }
+
+    /** HyperOS / MIUI per-app "省电策略" list; same fallback as [openAutoStartSettings]. */
+    fun openPowerSavingSettings(context: Context): Boolean {
+        val intent = Intent(ACTION_MIUI_POWER_HIDE_MODE_LIST).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(context.packageManager) != null && startSafely(context, intent)) {
+            return true
+        }
+        return openAppDetailsSettings(context)
+    }
+
+    private const val ACTION_MIUI_AUTO_START = "miui.intent.action.OP_AUTO_START"
+    private const val ACTION_MIUI_POWER_HIDE_MODE_LIST = "miui.intent.action.POWER_HIDE_MODE_APP_LIST"
+
     private fun startSafely(context: Context, intent: Intent): Boolean = try {
         context.startActivity(intent)
         true

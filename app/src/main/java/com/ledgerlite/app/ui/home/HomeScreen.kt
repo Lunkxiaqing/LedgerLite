@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +35,10 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -68,7 +73,7 @@ import com.ledgerlite.app.ui.common.SectionHeader
 import com.ledgerlite.app.ui.common.SourceLabel
 import com.ledgerlite.app.ui.common.SourceMark
 import com.ledgerlite.app.ui.common.TimeFormat
-import java.time.LocalDate
+import java.time.ZoneId
 
 @Composable
 fun HomeRoute(
@@ -90,6 +95,7 @@ fun HomeRoute(
         onOpenPermissions = onOpenPermissions,
         onAddEntry = onAddEntry,
         onOpenPending = onOpenPending,
+        onSelectPeriod = viewModel::selectPeriod,
         onDismissPending = { id ->
             LedgerNotifications.cancelPendingAlert(context, id)
             viewModel.dismissPending(id)
@@ -104,6 +110,7 @@ fun HomeScreen(
     onOpenPermissions: () -> Unit,
     onAddEntry: () -> Unit,
     onOpenPending: (PendingEntry) -> Unit,
+    onSelectPeriod: (HomePeriod) -> Unit,
     onDismissPending: (Long) -> Unit,
 ) {
     Column(
@@ -128,7 +135,7 @@ fun HomeScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 132.dp),
         ) {
             item(key = "hero") {
-                MonthHeroCard(state = state, onAddEntry = onAddEntry)
+                PeriodHeroCard(state = state, onSelectPeriod = onSelectPeriod, onAddEntry = onAddEntry)
             }
             if (!permissions.listenerEnabled) {
                 item(key = "permission-card") {
@@ -176,7 +183,7 @@ fun HomeScreen(
                 Spacer(Modifier.height(20.dp))
                 SectionHeader(
                     title = "最近流水",
-                    supportingText = if (state.recent.isNotEmpty()) "按发生时间倒序 · 金额右对齐" else null,
+                    supportingText = if (state.recent.isNotEmpty()) "按日期分组 · 组内按时间倒序" else null,
                 )
                 Spacer(Modifier.height(10.dp))
             }
@@ -191,17 +198,41 @@ fun HomeScreen(
                     )
                 }
             } else {
-                item(key = "recent-list") {
-                    RecentList(transactions = state.recent)
-                }
+                recentGroups(
+                    RecentListGroups.build(state.recent, ZoneId.systemDefault(), state.today),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Year separators, then date separators, then one card per day. Every separator and
+ * card is its own lazy item so a long list does not compose off-screen days.
+ */
+private fun LazyListScope.recentGroups(groups: List<RecentYearGroup>) {
+    groups.forEachIndexed { yearIndex, year ->
+        item(key = "recent-year-${year.year}") {
+            if (yearIndex > 0) Spacer(Modifier.height(12.dp))
+            YearSeparator(year.label)
+        }
+        year.days.forEach { day ->
+            item(key = "recent-day-${day.date}") {
+                DaySeparator(label = day.label, hint = day.hint)
+            }
+            item(key = "recent-card-${day.date}") {
+                DayCard(transactions = day.transactions)
             }
         }
     }
 }
 
 @Composable
-private fun MonthHeroCard(state: HomeUiState, onAddEntry: () -> Unit) {
-    val now = LocalDate.now()
+private fun PeriodHeroCard(
+    state: HomeUiState,
+    onSelectPeriod: (HomePeriod) -> Unit,
+    onAddEntry: () -> Unit,
+) {
     Card(
         shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(
@@ -223,7 +254,7 @@ private fun MonthHeroCard(state: HomeUiState, onAddEntry: () -> Unit) {
             Column(modifier = Modifier.padding(22.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "${now.monthValue}月净支出",
+                        text = state.period.title,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
                     )
@@ -234,9 +265,11 @@ private fun MonthHeroCard(state: HomeUiState, onAddEntry: () -> Unit) {
                         background = MaterialTheme.colorScheme.surface.copy(alpha = 0.50f),
                     )
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(14.dp))
+                PeriodSelector(selected = state.period, onSelect = onSelectPeriod)
+                Spacer(Modifier.height(16.dp))
                 Text(
-                    text = MoneyParser.formatCents(state.monthTotalCents),
+                    text = MoneyParser.formatCents(state.totalCents),
                     style = MaterialTheme.typography.displaySmall.copy(
                         fontFeatureSettings = "tnum",
                         fontWeight = FontWeight.Bold,
@@ -244,9 +277,15 @@ private fun MonthHeroCard(state: HomeUiState, onAddEntry: () -> Unit) {
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     maxLines = 1,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "本月已记 ${state.monthCount} 笔" +
+                    text = state.rangeLabel,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "${state.period.countLabel} ${state.count} 笔" +
                         if (state.pending.isNotEmpty()) " · ${state.pending.size} 笔待确认" else "",
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
@@ -263,6 +302,27 @@ private fun MonthHeroCard(state: HomeUiState, onAddEntry: () -> Unit) {
                     Text("快速记一笔")
                 }
             }
+        }
+    }
+}
+
+/** 今日 / 本周 / 本月 segmented control, tinted to sit on the primary container. */
+@Composable
+private fun PeriodSelector(selected: HomePeriod, onSelect: (HomePeriod) -> Unit) {
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        HomePeriod.entries.forEachIndexed { index, option ->
+            SegmentedButton(
+                selected = option == selected,
+                onClick = { onSelect(option) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = HomePeriod.entries.size),
+                label = { Text(option.label) },
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    activeContentColor = MaterialTheme.colorScheme.onSurface,
+                    inactiveContainerColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.08f),
+                    inactiveContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            )
         }
     }
 }
@@ -475,8 +535,51 @@ private fun PendingCard(pending: PendingEntry, onOpen: () -> Unit) {
     }
 }
 
+/** "2026年" — the only separator above dates; months and weeks are not separated. */
 @Composable
-private fun RecentList(transactions: List<TransactionWithDetails>) {
+private fun YearSeparator(label: String) {
+    Text(
+        text = label,
+        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+/** "12.25" with a "今天" / "昨天" hint when it applies. */
+@Composable
+private fun DaySeparator(label: String, hint: String?) {
+    Row(
+        modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        if (hint != null) {
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ) {
+                Text(
+                    text = hint,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+    }
+}
+
+/** One card per calendar day; rows keep the repository's newest-first order. */
+@Composable
+private fun DayCard(transactions: List<TransactionWithDetails>) {
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
@@ -544,8 +647,9 @@ private fun RecentRow(transaction: TransactionWithDetails) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            // The date is on the separator right above, so the row only needs the time.
             Text(
-                text = TimeFormat.friendlyDateTime(tx.occurredAt),
+                text = TimeFormat.clockTime(tx.occurredAt),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -113,7 +113,7 @@ fun OnboardingScreen(
         InfoCard(
             icon = Icons.Outlined.Lock,
             title = "数据存在哪里",
-            body = "只存在这台手机上的 App 私有目录：Room 数据库（账本与待记账队列）和 DataStore（首次同意、上次使用的分区/条目）。应用不声明 INTERNET 权限，不接广告或统计 SDK，不做云同步，也已在 Manifest 中排除系统云备份和设备迁移。卸载 App 会清除这些数据。",
+            body = "只存在这台手机上的 App 私有目录：Room 数据库（账本与待记账队列）和 DataStore（首次同意、上次使用的分区/条目、后台保护开关）。应用不声明 INTERNET 权限，不接广告或统计 SDK，不做云同步，也已在 Manifest 中排除系统云备份和设备迁移。卸载 App 会清除这些数据。",
         )
         Spacer(Modifier.height(12.dp))
         InfoCard(

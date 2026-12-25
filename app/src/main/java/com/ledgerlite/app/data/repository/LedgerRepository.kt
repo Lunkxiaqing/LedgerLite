@@ -60,6 +60,10 @@ class LedgerRepository(
      * keyword gate (defence in depth), runs the pure parser, and inserts only a
      * PENDING row. Duplicate deliveries of the same notification are ignored.
      *
+     * @param catchUp true when the notification was re-read from the shade instead of
+     * delivered live. Such a notification may have been handled minutes or hours ago
+     * and already confirmed/ignored, so the exact same instance (same key, text and
+     * postTime) is never queued twice regardless of the earlier row's status.
      * @return new pending id, or null when rejected as out-of-scope/duplicate.
      */
     suspend fun enqueueNotification(
@@ -68,6 +72,7 @@ class LedgerRepository(
         content: String,
         notificationKey: String,
         postTime: Long,
+        catchUp: Boolean = false,
     ): Long? {
         if (!PaymentNotificationFilter.shouldProcess(packageName, title, content)) return null
         val rawText = buildString {
@@ -97,19 +102,45 @@ class LedgerRepository(
             if (pendingDao.countPendingByDedupeKey(dedupeKey) > 0) {
                 return@withTransaction null
             }
+            if (catchUp && pendingDao.countByDedupeKeyAtTime(dedupeKey, receivedAt) > 0) {
+                // Same notification instance, handled before. Its slot is still in the
+                // shade but it must not come back after being confirmed or ignored.
+                return@withTransaction null
+            }
             // A grouped notification may produce both a child and a summary carrying the
             // same paid amount (different notification keys). Suppress that near-simultaneous
             // sibling while the first row is still PENDING. The bounded window means two
             // genuinely separate equal-amount payments a little later are still both queued.
             if (parsed.amountCents != null) {
-                val nearby = pendingDao.countNearbyPendingSameAmount(
-                    sourcePackage = packageName,
-                    amountCents = parsed.amountCents,
-                    fromInclusive = maxOf(0L, receivedAt - NEAR_DUPLICATE_WINDOW_MS),
-                    toInclusive = receivedAt + NEAR_DUPLICATE_WINDOW_MS,
-                    excludingKey = dedupeKey,
-                )
-                if (nearby > 0) return@withTransaction null
+                val fromInclusive = maxOf(0L, receivedAt - NEAR_DUPLICATE_WINDOW_MS)
+                val toInclusive = receivedAt + NEAR_DUPLICATE_WINDOW_MS
+                if (
+                    pendingDao.countNearbySameAmount(
+                        sourcePackage = packageName,
+                        amountCents = parsed.amountCents,
+                        fromInclusive = fromInclusive,
+                        toInclusive = toInclusive,
+                        excludingKey = dedupeKey,
+                        pendingOnly = true,
+                    ) > 0
+                ) {
+                    return@withTransaction null
+                }
+                // On a re-scan the sibling may have been resolved already; its group
+                // summary is still the same payment and must stay merged.
+                if (
+                    catchUp &&
+                    pendingDao.countNearbySameAmount(
+                        sourcePackage = packageName,
+                        amountCents = parsed.amountCents,
+                        fromInclusive = fromInclusive,
+                        toInclusive = toInclusive,
+                        excludingKey = dedupeKey,
+                        pendingOnly = false,
+                    ) > 0
+                ) {
+                    return@withTransaction null
+                }
             }
             pendingDao.insertIgnore(entry).takeIf { it != -1L }
         }

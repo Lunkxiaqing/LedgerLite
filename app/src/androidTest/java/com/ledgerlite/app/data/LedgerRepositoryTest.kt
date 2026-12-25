@@ -186,6 +186,74 @@ class LedgerRepositoryTest {
     }
 
     @Test
+    fun catchUpReScanNeverRequeuesNotificationsThatWereHandledBefore() = runBlocking {
+        // A live delivery creates the queue row.
+        val pendingId = repository.enqueueNotification(
+            wechat,
+            "微信支付",
+            "已支付 4.00元",
+            "pay-a",
+            postTime,
+        )!!
+        // A re-scan of the same notification is ignored while it is still PENDING...
+        assertNull(
+            repository.enqueueNotification(wechat, "微信支付", "已支付 4.00元", "pay-a", postTime, catchUp = true),
+        )
+
+        // ...and also after the user confirmed it, even though the notification is
+        // still in the shade.
+        val created = repository.createCategory("饮食")
+        assertTrue(
+            repository.recordTransaction(400L, created.categoryId, created.fallbackItemId, "", pendingId = pendingId)
+                is RecordResult.Success,
+        )
+        assertNull(
+            repository.enqueueNotification(wechat, "微信支付", "已支付 4.00元", "pay-a", postTime, catchUp = true),
+        )
+        assertEquals(0, repository.observePendingCount().first())
+        // A re-post (new postTime) is a genuinely new payment and is still accepted.
+        val again = repository.enqueueNotification(wechat, "微信支付", "已支付 4.00元", "pay-a", postTime + 60_000L)
+        assertNotNull(again)
+
+        // Dismissed rows behave the same as resolved ones.
+        assertTrue(repository.dismissPending(again!!))
+        assertNull(
+            repository.enqueueNotification(
+                wechat,
+                "微信支付",
+                "已支付 4.00元",
+                "pay-a",
+                postTime + 60_000L,
+                catchUp = true,
+            ),
+        )
+
+        // A group summary that was never delivered live is merged into its already
+        // handled child on a re-scan instead of resurrecting the same payment...
+        assertNull(
+            repository.enqueueNotification(
+                wechat,
+                "微信",
+                "微信支付: 已支付 4.00元",
+                "summary-key",
+                postTime + 2_000L,
+                catchUp = true,
+            ),
+        )
+        // ...while the live path keeps its PENDING-only window.
+        assertNotNull(
+            repository.enqueueNotification(
+                wechat,
+                "微信",
+                "微信支付: 已支付 4.00元",
+                "summary-key-live",
+                postTime + 3_000L,
+            ),
+        )
+        assertEquals(1, repository.observePendingCount().first())
+    }
+
+    @Test
     fun dismissIsSoftAndDismissedItemsCannotBecomeTransactions() = runBlocking {
         val pendingId = repository.enqueueNotification(
             wechat,

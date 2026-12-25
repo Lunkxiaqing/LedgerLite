@@ -21,6 +21,10 @@ data class PermissionSnapshot(
  * switch on the system settings page.
  */
 class PermissionRepository(private val context: Context) {
+    /** Cheaper check for the keep-alive path, which runs on every process start. */
+    fun isListenerEnabled(): Boolean =
+        NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+
     fun snapshot(): PermissionSnapshot {
         val enabledListeners = NotificationManagerCompat.getEnabledListenerPackages(context)
         val notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()

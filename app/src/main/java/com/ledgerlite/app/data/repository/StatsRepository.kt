@@ -86,6 +86,8 @@ class StatsRepository(private val dao: StatsDao) {
         val conditions = mutableListOf(
             "occurredAt >= ?",
             "occurredAt < ?",
+            // Same rule as every @Query in StatsDao: archived transactions do not count.
+            "isArchived = 0",
         )
         args += query.startInclusive
         args += query.endExclusive

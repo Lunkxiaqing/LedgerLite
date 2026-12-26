@@ -3,6 +3,7 @@ package com.ledgerlite.app.data.repository
 import androidx.room.withTransaction
 import com.ledgerlite.app.data.db.AppDatabase
 import com.ledgerlite.app.data.model.Category
+import com.ledgerlite.app.data.model.FilterSummary
 import com.ledgerlite.app.data.model.Item
 import com.ledgerlite.app.data.model.PendingEntry
 import com.ledgerlite.app.data.model.PendingStatus
@@ -13,8 +14,10 @@ import com.ledgerlite.app.domain.parser.ParsedAmount
 import com.ledgerlite.app.domain.parser.ParseConfidence
 import com.ledgerlite.app.domain.parser.ParseRule
 import com.ledgerlite.app.domain.parser.PaymentNotificationFilter
+import com.ledgerlite.app.domain.recent.RecentPager
 import java.security.MessageDigest
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 data class CreatedCategory(
     val categoryId: Long,
@@ -50,10 +53,58 @@ class LedgerRepository(
     fun observeRangeSummary(startInclusive: Long, endExclusive: Long) =
         transactionDao.observeRangeSummary(startInclusive, endExclusive)
 
+    /** Page [page] (0-based) of active rows, newest first; see [RecentPager] for the rules. */
+    fun observeRecentPage(page: Int): Flow<List<TransactionWithDetails>> =
+        transactionDao.observePage(RecentPager.PAGE_SIZE, RecentPager.offset(page))
+
+    fun observeActiveTransactionCount(): Flow<Int> = transactionDao.observeActiveCount()
+    fun observeArchivedCount(): Flow<Int> = transactionDao.observeArchivedCount()
+    fun observeArchivedTransactions(): Flow<List<TransactionWithDetails>> = transactionDao.observeArchived()
+
     suspend fun getActiveCategories(): List<Category> = categoryDao.getActive()
     suspend fun getActiveItems(categoryId: Long): List<Item> = itemDao.getActiveByCategory(categoryId)
     suspend fun getItem(id: Long): Item? = itemDao.getById(id)
     suspend fun getPending(id: Long): PendingEntry? = pendingDao.getById(id)
+    suspend fun getTransaction(id: Long): TransactionWithDetails? = transactionDao.getWithDetails(id)
+
+    /** Page-turn safety net: keeps the requested page inside the rows that still exist. */
+    suspend fun coercePage(page: Int): Int = RecentPager.coercePage(page, transactionDao.observeActiveCount().first())
+
+    /**
+     * Soft removal of one formal transaction: it leaves 最近流水 and every statistic
+     * immediately, and stays in the database until [setTransactionArchived] is called
+     * with `archived = false` again. `occurredAt` and every other field are untouched.
+     *
+     * @return false when the row does not exist or was already in the requested state.
+     */
+    suspend fun setTransactionArchived(id: Long, archived: Boolean): Boolean =
+        transactionDao.setArchived(id, archived) == 1
+
+    /**
+     * Content edit of an active transaction from 最近流水. Same validation as a new
+     * entry; only amount, category, item and note change. When the payment happened
+     * (`occurredAt`), when it was first recorded (`createdAt`) and the notification it
+     * came from (`pendingEntryId`) are deliberately not editable.
+     */
+    suspend fun updateTransaction(
+        transactionId: Long,
+        amountCents: Long,
+        categoryId: Long,
+        itemId: Long,
+        note: String,
+    ): RecordResult {
+        inputProblem(amountCents, note)?.let { return RecordResult.Failure(it) }
+        return db.withTransaction {
+            val existing = transactionDao.getById(transactionId)
+                ?: return@withTransaction RecordResult.Failure("这笔流水不存在，请返回首页")
+            if (existing.isArchived) {
+                return@withTransaction RecordResult.Failure("已归档的流水不能修改，请先在统计页恢复")
+            }
+            targetProblem(categoryId, itemId)?.let { return@withTransaction RecordResult.Failure(it) }
+            transactionDao.updateActive(transactionId, amountCents, categoryId, itemId, note.trim())
+            RecordResult.Success(transactionId)
+        }
+    }
 
     /**
      * Entry point used by the notification listener. It re-checks the package and
@@ -193,12 +244,52 @@ class LedgerRepository(
         if (!category.isArchived) categoryDao.setArchived(id, true)
     }
 
-    suspend fun restoreCategory(id: Long) {
+    /** @return the restored category, so a caller can select it right away. */
+    suspend fun restoreCategory(id: Long): Category {
         val category = categoryDao.getById(id) ?: throw IllegalArgumentException("分区不存在")
+        if (!category.isArchived) return category
         if (categoryDao.countActiveWithName(category.name, excludingId = id) > 0) {
             throw IllegalArgumentException("已有同名分区，无法恢复")
         }
         categoryDao.setArchived(id, false)
+        return category.copy(isArchived = false)
+    }
+
+    /** Creating a category that only collides with archived ones is allowed (see below). */
+    suspend fun activeCategoryExists(name: String): Boolean = categoryDao.countActiveWithName(name) > 0
+
+    /** Archived categories carrying exactly [name], newest first. */
+    suspend fun findArchivedCategoriesWithName(name: String): List<Category> =
+        categoryDao.getArchivedWithName(name)
+
+    suspend fun summaryForCategory(categoryId: Long): FilterSummary =
+        transactionDao.summaryForCategory(categoryId)
+
+    /**
+     * The one physical delete in the app, for an archived category that has been
+     * superseded by a same-named active one and therefore can never be restored.
+     *
+     * The ledger is never thrown away: every transaction of the old category is moved
+     * to the active same-named category's protected 「其他」 item first (amount, note
+     * and time unchanged), then the old items and the category row are deleted. All
+     * of it is one SQLite transaction, so a failure leaves the old category intact.
+     *
+     * @return how many transactions were moved.
+     */
+    suspend fun permanentlyDeleteArchivedCategory(categoryId: Long): Int {
+        return db.withTransaction {
+            val category = categoryDao.getById(categoryId)
+                ?: throw IllegalArgumentException("分区不存在")
+            if (!category.isArchived) throw IllegalArgumentException("只能彻底删除已归档的分区")
+            val active = categoryDao.getActive().firstOrNull { it.name == category.name }
+                ?: throw IllegalArgumentException("没有正在使用的同名分区，无法转移历史流水")
+            val fallback = itemDao.getFallback(active.id)
+                ?: throw IllegalArgumentException("同名分区缺少兜底条目")
+            val moved = transactionDao.moveAllTo(category.id, active.id, fallback.id)
+            itemDao.deleteByCategory(category.id)
+            check(categoryDao.deleteArchivedById(category.id) == 1) { "分区删除失败" }
+            moved
+        }
     }
 
     suspend fun createItem(categoryId: Long, rawName: String): Long {
@@ -262,19 +353,10 @@ class LedgerRepository(
         occurredAt: Long = clock(),
         pendingId: Long? = null,
     ): RecordResult {
-        if (amountCents == 0L) return RecordResult.Failure("金额必须大于 0")
-        if (note.length > MAX_NOTE_LENGTH) return RecordResult.Failure("细则不能超过 $MAX_NOTE_LENGTH 个字")
+        inputProblem(amountCents, note)?.let { return RecordResult.Failure(it) }
         val now = clock()
         return db.withTransaction {
-            val category = categoryDao.getById(categoryId)
-            val item = itemDao.getById(itemId)
-            val problem = when {
-                category == null || category.isArchived -> "分区不存在或已归档，请重新选择"
-                item == null || item.isArchived -> "条目不存在或已归档，请重新选择"
-                item.categoryId != categoryId -> "条目与分区不匹配，请重新选择"
-                else -> null
-            }
-            if (problem != null) return@withTransaction RecordResult.Failure(problem)
+            targetProblem(categoryId, itemId)?.let { return@withTransaction RecordResult.Failure(it) }
 
             if (pendingId != null) {
                 val pending = pendingDao.getById(pendingId)
@@ -310,6 +392,25 @@ class LedgerRepository(
                 )
                 RecordResult.Success(txId)
             }
+        }
+    }
+
+    /** Shared by new entries and edits: null when the amount / note pair is acceptable. */
+    private fun inputProblem(amountCents: Long, note: String): String? = when {
+        amountCents == 0L -> "金额必须大于 0"
+        note.length > MAX_NOTE_LENGTH -> "细则不能超过 $MAX_NOTE_LENGTH 个字"
+        else -> null
+    }
+
+    /** Shared by new entries and edits: null when the category / item pair can be filed. */
+    private suspend fun targetProblem(categoryId: Long, itemId: Long): String? {
+        val category = categoryDao.getById(categoryId)
+        val item = itemDao.getById(itemId)
+        return when {
+            category == null || category.isArchived -> "分区不存在或已归档，请重新选择"
+            item == null || item.isArchived -> "条目不存在或已归档，请重新选择"
+            item.categoryId != categoryId -> "条目与分区不匹配，请重新选择"
+            else -> null
         }
     }
 

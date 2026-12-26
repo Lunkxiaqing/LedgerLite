@@ -52,6 +52,8 @@ import com.ledgerlite.app.ui.ledger.EntrySheetViewModel
 import com.ledgerlite.app.ui.permissions.OnboardingScreen
 import com.ledgerlite.app.ui.permissions.PermissionsRoute
 import com.ledgerlite.app.ui.permissions.PermissionsViewModel
+import com.ledgerlite.app.ui.stats.ArchivedTransactionsRoute
+import com.ledgerlite.app.ui.stats.ArchivedTransactionsViewModel
 import com.ledgerlite.app.ui.stats.StatsRoute
 import com.ledgerlite.app.ui.stats.StatsViewModel
 import kotlinx.coroutines.launch
@@ -126,6 +128,7 @@ private fun MainShell(
     val homeViewModel: HomeViewModel = viewModel(factory = factory)
     val entryViewModel: EntrySheetViewModel = viewModel(factory = factory)
     val statsViewModel: StatsViewModel = viewModel(factory = factory)
+    val archivedViewModel: ArchivedTransactionsViewModel = viewModel(factory = factory)
     val categoriesViewModel: CategoriesViewModel = viewModel(factory = factory)
     val entryState by entryViewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -169,20 +172,25 @@ private fun MainShell(
                 LedgerBottomBar(
                     selectedTab = appState.selectedTab,
                     pendingCount = appState.pendingCount,
-                    onSelectTab = appViewModel::selectTab,
+                    onSelectTab = { tab ->
+                        appViewModel.hideArchivedTransactions()
+                        appViewModel.selectTab(tab)
+                    },
                 )
             },
             floatingActionButton = {
-                when (appState.selectedTab) {
-                    MainTab.HOME -> LedgerFab(
+                when {
+                    // The archived page belongs to 统计, which has no FAB of its own.
+                    appState.showArchivedTransactions -> Unit
+                    appState.selectedTab == MainTab.HOME -> LedgerFab(
                         label = "记一笔",
                         onClick = { appViewModel.openEntrySheet() },
                     )
-                    MainTab.CATEGORIES -> LedgerFab(
+                    appState.selectedTab == MainTab.CATEGORIES -> LedgerFab(
                         label = "新建分区",
                         onClick = { categoriesViewModel.openNewCategoryDialog() },
                     )
-                    MainTab.STATS -> Unit
+                    appState.selectedTab == MainTab.STATS -> Unit
                 }
             },
         ) { innerPadding ->
@@ -191,20 +199,32 @@ private fun MainShell(
                     .fillMaxSize()
                     .padding(bottom = innerPadding.calculateBottomPadding()),
             ) {
-                when (appState.selectedTab) {
-                    MainTab.HOME -> HomeRoute(
-                        viewModel = homeViewModel,
-                        permissions = permissions,
-                        onOpenPermissions = appViewModel::showPermissions,
-                        onAddEntry = { appViewModel.openEntrySheet() },
-                        onOpenPending = { pending -> appViewModel.openEntrySheet(pending.id) },
+                if (appState.showArchivedTransactions) {
+                    ArchivedTransactionsRoute(
+                        viewModel = archivedViewModel,
+                        onBack = appViewModel::hideArchivedTransactions,
                         onMessage = showMessage,
                     )
-                    MainTab.STATS -> StatsRoute(statsViewModel)
-                    MainTab.CATEGORIES -> CategoriesRoute(
-                        viewModel = categoriesViewModel,
-                        onMessage = showMessage,
-                    )
+                } else {
+                    when (appState.selectedTab) {
+                        MainTab.HOME -> HomeRoute(
+                            viewModel = homeViewModel,
+                            permissions = permissions,
+                            onOpenPermissions = appViewModel::showPermissions,
+                            onAddEntry = { appViewModel.openEntrySheet() },
+                            onOpenPending = { pending -> appViewModel.openEntrySheet(pendingId = pending.id) },
+                            onEditTransaction = { id -> appViewModel.openEntrySheet(transactionId = id) },
+                            onMessage = showMessage,
+                        )
+                        MainTab.STATS -> StatsRoute(
+                            viewModel = statsViewModel,
+                            onOpenArchived = appViewModel::showArchivedTransactions,
+                        )
+                        MainTab.CATEGORIES -> CategoriesRoute(
+                            viewModel = categoriesViewModel,
+                            onMessage = showMessage,
+                        )
+                    }
                 }
             }
         }
@@ -226,6 +246,9 @@ private fun MainShell(
                 onDialogInput = entryViewModel::updateDialogInput,
                 onDialogConfirm = entryViewModel::confirmNameDialog,
                 onDialogDismiss = entryViewModel::dismissNameDialog,
+                onRestoreArchivedCategory = entryViewModel::restoreArchivedCategory,
+                onCreateNewCategory = entryViewModel::createNewCategoryAnyway,
+                onDismissRestorePrompt = entryViewModel::dismissRestorePrompt,
             )
         }
     }

@@ -7,6 +7,7 @@ import com.ledgerlite.app.ui.categories.CategoriesViewModel
 import com.ledgerlite.app.ui.home.HomeViewModel
 import com.ledgerlite.app.ui.ledger.EntrySheetViewModel
 import com.ledgerlite.app.ui.permissions.PermissionsViewModel
+import com.ledgerlite.app.ui.stats.ArchivedTransactionsViewModel
 import com.ledgerlite.app.ui.stats.StatsViewModel
 
 /**
@@ -34,6 +35,10 @@ class LedgerViewModelFactory(
                 statsRepository = container.statsRepository,
                 repository = container.ledgerRepository,
             )
+            modelClass.isAssignableFrom(ArchivedTransactionsViewModel::class.java) ->
+                ArchivedTransactionsViewModel(
+                    repository = container.ledgerRepository,
+                )
             modelClass.isAssignableFrom(CategoriesViewModel::class.java) -> CategoriesViewModel(
                 repository = container.ledgerRepository,
             )

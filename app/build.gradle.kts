@@ -28,8 +28,8 @@ android {
         targetSdk = 35
         // 发布纪律：每次迭代必须同时递增 versionCode（单调递增整数）和
         // versionName（SemVer）。历史版本与规则见 CHANGELOG.md / docs/RELEASE.md。
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = 4
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
@@ -77,6 +77,14 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    // The exported Room schemas double as test assets: MigrationTestHelper builds a
+    // database at an old version from them, runs the released migrations and validates.
+    sourceSets {
+        getByName("androidTest") {
+            assets.srcDir("$projectDir/schemas")
+        }
     }
 
     testOptions {

@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.Flow
 
 /**
  * Every amount leaving this DAO is still Long cents. GROUP BY happens in SQLite;
- * the UI never receives raw transactions for chart aggregation.
+ * the UI never receives raw transactions for chart aggregation. Every query here
+ * filters `isArchived = 0`: an archived transaction is excluded from all statistics
+ * until the user restores it.
  */
 @Dao
 interface StatsDao {
@@ -22,7 +24,7 @@ interface StatsDao {
         """
         SELECT COALESCE(SUM(amountCents), 0) AS totalCents, COUNT(*) AS count
         FROM transactions
-        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive
+        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive AND isArchived = 0
           AND (:allCategories = 1 OR categoryId IN (:categoryIds))
           AND (:allItems = 1 OR itemId IN (:itemIds))
         """,
@@ -46,7 +48,7 @@ interface StatsDao {
                categoryId AS categoryId,
                COALESCE(SUM(amountCents), 0) AS totalCents
         FROM transactions
-        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive
+        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive AND isArchived = 0
           AND (:allCategories = 1 OR categoryId IN (:categoryIds))
           AND (:allItems = 1 OR itemId IN (:itemIds))
         GROUP BY date(occurredAt / 1000, 'unixepoch', 'localtime'), categoryId
@@ -67,7 +69,7 @@ interface StatsDao {
         """
         SELECT categoryId AS categoryId, COALESCE(SUM(amountCents), 0) AS totalCents
         FROM transactions
-        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive
+        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive AND isArchived = 0
           AND (:allCategories = 1 OR categoryId IN (:categoryIds))
           AND (:allItems = 1 OR itemId IN (:itemIds))
         GROUP BY categoryId
@@ -89,7 +91,7 @@ interface StatsDao {
         SELECT categoryId AS categoryId,
                COALESCE(SUM(CASE WHEN amountCents > 0 THEN amountCents ELSE 0 END), 0) AS totalCents
         FROM transactions
-        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive
+        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive AND isArchived = 0
           AND (:allCategories = 1 OR categoryId IN (:categoryIds))
           AND (:allItems = 1 OR itemId IN (:itemIds))
         GROUP BY categoryId
@@ -111,7 +113,7 @@ interface StatsDao {
         SELECT itemId AS itemId,
                COALESCE(SUM(CASE WHEN amountCents > 0 THEN amountCents ELSE 0 END), 0) AS totalCents
         FROM transactions
-        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive
+        WHERE occurredAt >= :startInclusive AND occurredAt < :endExclusive AND isArchived = 0
           AND (:allCategories = 1 OR categoryId IN (:categoryIds))
           AND (:allItems = 1 OR itemId IN (:itemIds))
         GROUP BY itemId

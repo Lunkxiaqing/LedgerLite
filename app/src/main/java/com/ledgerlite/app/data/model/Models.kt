@@ -104,6 +104,12 @@ data class TransactionEntity(
     val occurredAt: Long,
     val createdAt: Long,
     val pendingEntryId: Long? = null,
+    /**
+     * An archived row leaves 最近流水 and every statistic but is never deleted; the
+     * user restores it from 统计 → 已归档的流水记录. Added in schema v2; every row
+     * created before then is active, which is also the column's migration default.
+     */
+    val isArchived: Boolean = false,
 )
 
 data class TransactionWithDetails(

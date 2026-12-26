@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.ledgerlite.app.data.model.PendingEntry
 import com.ledgerlite.app.data.model.TransactionWithDetails
 import com.ledgerlite.app.data.repository.LedgerRepository
+import com.ledgerlite.app.domain.recent.RecentPager
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -22,7 +23,11 @@ import kotlinx.coroutines.launch
 
 data class HomeUiState(
     val pending: List<PendingEntry> = emptyList(),
+    /** One page of active transactions, newest first; see [RecentPager]. */
     val recent: List<TransactionWithDetails> = emptyList(),
+    val recentPage: Int = 0,
+    val recentPageCount: Int = 0,
+    val activeTransactionCount: Int = 0,
     /** Selected range of the hero card; TODAY on every fresh launch. */
     val period: HomePeriod = HomePeriod.TODAY,
     val totalCents: Long = 0,
@@ -42,17 +47,29 @@ private data class PeriodSummary(
     val count: Int = 0,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(
     private val repository: LedgerRepository,
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     private val period = MutableStateFlow(HomePeriod.TODAY)
+    private val recentPage = MutableStateFlow(0)
 
     private val eventsChannel = Channel<String>(Channel.BUFFERED)
     val events = eventsChannel.receiveAsFlow()
 
-    @OptIn(ExperimentalCoroutinesApi::class)
+    init {
+        // A page can run empty when its rows are archived; fall back to the last page
+        // that still has rows instead of showing a blank list with a wrong page number.
+        viewModelScope.launch {
+            repository.observeActiveTransactionCount().collect { count ->
+                val coerced = RecentPager.coercePage(recentPage.value, count)
+                if (coerced != recentPage.value) recentPage.value = coerced
+            }
+        }
+    }
+
     private val periodSummary: Flow<PeriodSummary> = combine(
         period,
         currentDateFlow(zone, clock),
@@ -72,12 +89,16 @@ class HomeViewModel(
 
     val uiState: StateFlow<HomeUiState> = combine(
         repository.observePending(),
-        repository.observeRecentTransactions(limit = 12),
+        recentPage.flatMapLatest { repository.observeRecentPage(it) },
+        repository.observeActiveTransactionCount(),
         periodSummary,
-    ) { pending, recent, summary ->
+    ) { pending, recent, activeCount, summary ->
         HomeUiState(
             pending = pending,
             recent = recent,
+            recentPage = RecentPager.coercePage(recentPage.value, activeCount),
+            recentPageCount = RecentPager.pageCount(activeCount),
+            activeTransactionCount = activeCount,
             period = summary.period,
             totalCents = summary.totalCents,
             count = summary.count,
@@ -93,6 +114,28 @@ class HomeViewModel(
 
     fun selectPeriod(selected: HomePeriod) {
         period.value = selected
+    }
+
+    /** [page] is 0-based; values beyond the last page are clamped. */
+    fun selectRecentPage(page: Int) {
+        recentPage.value = page.coerceAtLeast(0)
+    }
+
+    /**
+     * Soft removal: the row leaves 最近流水 and every statistic at once. Nothing is
+     * deleted — 统计 → 查看已归档的流水记录 brings it back.
+     */
+    fun archiveTransaction(id: Long) {
+        viewModelScope.launch {
+            val archived = repository.setTransactionArchived(id, archived = true)
+            eventsChannel.send(
+                if (archived) {
+                    "已归档这笔流水，不再计入统计；可在统计页「查看已归档的流水记录」中恢复"
+                } else {
+                    "这笔流水已经归档或不存在"
+                },
+            )
+        }
     }
 
     fun dismissPending(id: Long) {

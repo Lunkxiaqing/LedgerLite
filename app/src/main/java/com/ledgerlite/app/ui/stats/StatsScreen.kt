@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.AutoGraph
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Insights
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -82,11 +83,14 @@ import java.util.Locale
 private enum class DatePickerTarget { START, END }
 
 @Composable
-fun StatsRoute(viewModel: StatsViewModel) {
+fun StatsRoute(viewModel: StatsViewModel, onOpenArchived: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val archivedCount by viewModel.archivedCount.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.refresh() }
     StatsScreen(
         state = state,
+        archivedCount = archivedCount,
+        onOpenArchived = onOpenArchived,
         onRefresh = viewModel::refresh,
         onSelectPeriod = viewModel::selectPeriod,
         onCustomStart = viewModel::setCustomStart,
@@ -109,6 +113,8 @@ fun StatsRoute(viewModel: StatsViewModel) {
 @Composable
 fun StatsScreen(
     state: StatsUiState,
+    archivedCount: Int,
+    onOpenArchived: () -> Unit,
     onRefresh: () -> Unit,
     onSelectPeriod: (StatsPeriod) -> Unit,
     onCustomStart: (LocalDate) -> Unit,
@@ -212,6 +218,26 @@ fun StatsScreen(
                             count = state.summary.count,
                         )
                     }
+                }
+            }
+
+            // Always reachable at the very bottom, whatever the current filter shows.
+            item(key = "archived-transactions") {
+                OutlinedButton(
+                    onClick = onOpenArchived,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.Inventory2,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (archivedCount > 0) "查看已归档的流水记录（$archivedCount）" else "查看已归档的流水记录",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 }
             }
         }
@@ -966,7 +992,7 @@ private fun ResultSummaryCard(totalCents: Long, count: Int) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "合计为净支出：退款 / 收入按负数抵减；占比图只计正支出。",
+                text = "合计为净支出：退款 / 收入按负数抵减；占比图只计正支出；不含已归档的流水。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
             )

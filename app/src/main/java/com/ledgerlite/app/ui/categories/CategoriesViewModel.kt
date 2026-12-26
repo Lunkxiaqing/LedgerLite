@@ -41,12 +41,33 @@ sealed interface CategoryDialogState {
         val name: String,
         val saving: Boolean = false,
     ) : CategoryDialogState
+
+    /** Creating a category whose name exists only among archived ones: restore or insist. */
+    data class RestoreOrNew(
+        val name: String,
+        val archivedIds: List<Long>,
+        val saving: Boolean = false,
+    ) : CategoryDialogState
+
+    /**
+     * 彻底删除 of an archived category that is superseded by an active same-named one.
+     * The counts tell the user exactly how much history will be moved, not deleted.
+     */
+    data class ConfirmPermanentDelete(
+        val targetId: Long,
+        val name: String,
+        val transactionCount: Int,
+        val totalCents: Long,
+        val saving: Boolean = false,
+    ) : CategoryDialogState
 }
 
 data class CategoryGroup(
     val category: Category,
     val activeItems: List<Item>,
     val archivedItems: List<Item>,
+    /** An active category carries the same name, so this archived one can never be restored. */
+    val nameInUse: Boolean = false,
 )
 
 data class CategoriesUiState(
@@ -69,6 +90,7 @@ class CategoriesViewModel(
         repository.observeAllItems(),
         local,
     ) { categories, allItems, current ->
+        val namesInUse = categories.filterNot { it.isArchived }.map { it.name }.toSet()
         val groups = categories.map { category ->
             val items = allItems
                 .filter { it.categoryId == category.id }
@@ -77,6 +99,7 @@ class CategoriesViewModel(
                 category = category,
                 activeItems = items.filterNot { it.isArchived },
                 archivedItems = items.filter { it.isArchived },
+                nameInUse = category.isArchived && category.name in namesInUse,
             )
         }.sortedBy { it.category.sortOrder }
         CategoriesUiState(
@@ -178,6 +201,8 @@ class CategoriesViewModel(
             when (val dialog = state.dialog) {
                 is CategoryDialogState.Name -> if (dialog.saving) state else state.copy(dialog = null)
                 is CategoryDialogState.ConfirmArchive -> if (dialog.saving) state else state.copy(dialog = null)
+                is CategoryDialogState.RestoreOrNew -> if (dialog.saving) state else state.copy(dialog = null)
+                is CategoryDialogState.ConfirmPermanentDelete -> if (dialog.saving) state else state.copy(dialog = null)
                 null -> state
             }
         }
@@ -198,6 +223,22 @@ class CategoriesViewModel(
             try {
                 val successMessage = when (val target = dialog.target) {
                     CategoryEditTarget.NewCategory -> {
+                        if (repository.activeCategoryExists(name)) {
+                            throw IllegalArgumentException("已有同名分区")
+                        }
+                        val archived = repository.findArchivedCategoriesWithName(name)
+                        if (archived.isNotEmpty()) {
+                            // Ask instead of silently ending up with two categories of the same name.
+                            local.update {
+                                it.copy(
+                                    dialog = CategoryDialogState.RestoreOrNew(
+                                        name = name,
+                                        archivedIds = archived.map { it.id },
+                                    ),
+                                )
+                            }
+                            return@launch
+                        }
                         repository.createCategory(name)
                         "已创建分区「$name」和兜底条目「其他」"
                     }
@@ -259,6 +300,98 @@ class CategoriesViewModel(
             } catch (_: Throwable) {
                 local.update { it.copy(dialog = null) }
                 eventsChannel.send("归档失败，请重试")
+            }
+        }
+    }
+
+    /**「恢复分区」: the archived category comes back with its items and history. */
+    fun restoreArchivedCategory() {
+        val dialog = local.value.dialog as? CategoryDialogState.RestoreOrNew ?: return
+        if (dialog.saving) return
+        local.update { it.copy(dialog = dialog.copy(saving = true)) }
+        viewModelScope.launch {
+            try {
+                repository.restoreCategory(dialog.archivedIds.first())
+                local.update { it.copy(dialog = null) }
+                eventsChannel.send("已恢复分区「${dialog.name}」，未创建新的分区")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: IllegalArgumentException) {
+                local.update { it.copy(dialog = null) }
+                eventsChannel.send(error.message ?: "无法恢复分区")
+            } catch (_: Throwable) {
+                local.update { it.copy(dialog = null) }
+                eventsChannel.send("恢复失败，请重试")
+            }
+        }
+    }
+
+    /**「创建新分区」: the user insists, so a second category with the same name is created. */
+    fun createNewCategoryAnyway() {
+        val dialog = local.value.dialog as? CategoryDialogState.RestoreOrNew ?: return
+        if (dialog.saving) return
+        local.update { it.copy(dialog = dialog.copy(saving = true)) }
+        viewModelScope.launch {
+            try {
+                repository.createCategory(dialog.name)
+                local.update { it.copy(dialog = null) }
+                eventsChannel.send(
+                    "已创建分区「${dialog.name}」和兜底条目「其他」；旧的「${dialog.name}」仍留在已归档区域，可在那里彻底删除",
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: IllegalArgumentException) {
+                local.update { it.copy(dialog = null) }
+                eventsChannel.send(error.message ?: "无法创建分区")
+            } catch (_: Throwable) {
+                local.update { it.copy(dialog = null) }
+                eventsChannel.send("创建失败，请重试")
+            }
+        }
+    }
+
+    /** Gathers how much history the category still carries, then asks for confirmation. */
+    fun openPermanentDeleteDialog(id: Long) {
+        val category = findCategory(id) ?: return
+        if (!category.isArchived) return
+        viewModelScope.launch {
+            val summary = repository.summaryForCategory(id)
+            local.update {
+                it.copy(
+                    dialog = CategoryDialogState.ConfirmPermanentDelete(
+                        targetId = id,
+                        name = category.name,
+                        transactionCount = summary.count,
+                        totalCents = summary.totalCents,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun confirmPermanentDelete() {
+        val dialog = local.value.dialog as? CategoryDialogState.ConfirmPermanentDelete ?: return
+        if (dialog.saving) return
+        local.update { it.copy(dialog = dialog.copy(saving = true)) }
+        viewModelScope.launch {
+            try {
+                val moved = repository.permanentlyDeleteArchivedCategory(dialog.targetId)
+                local.update { it.copy(dialog = null) }
+                eventsChannel.send(
+                    if (moved > 0) {
+                        "已彻底删除分区「${dialog.name}」，$moved 笔历史流水已转入「${dialog.name} · 其他」"
+                    } else {
+                        "已彻底删除分区「${dialog.name}」"
+                    },
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: IllegalArgumentException) {
+                local.update { it.copy(dialog = null) }
+                eventsChannel.send(error.message ?: "无法删除分区")
+            } catch (_: Throwable) {
+                local.update { it.copy(dialog = null) }
+                eventsChannel.send("删除失败，请重试")
             }
         }
     }

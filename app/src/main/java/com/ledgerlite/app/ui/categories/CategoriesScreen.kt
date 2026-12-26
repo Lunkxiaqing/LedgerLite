@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Lock
@@ -55,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ledgerlite.app.data.model.Category
 import com.ledgerlite.app.data.model.Item
+import com.ledgerlite.app.domain.parser.MoneyParser
+import com.ledgerlite.app.ui.common.ArchivedNamePromptDialog
 import com.ledgerlite.app.ui.common.EmptyStateCard
 import com.ledgerlite.app.ui.common.LedgerNameDialog
 import com.ledgerlite.app.ui.common.ScreenHeader
@@ -83,6 +86,10 @@ fun CategoriesRoute(
         onDialogConfirm = viewModel::confirmNameDialog,
         onArchiveConfirm = viewModel::confirmArchive,
         onDialogDismiss = viewModel::dismissDialog,
+        onRestoreArchivedCategory = viewModel::restoreArchivedCategory,
+        onCreateNewCategory = viewModel::createNewCategoryAnyway,
+        onPermanentDelete = viewModel::openPermanentDeleteDialog,
+        onPermanentDeleteConfirm = viewModel::confirmPermanentDelete,
         onInfo = onMessage,
     )
 }
@@ -102,6 +109,10 @@ fun CategoriesScreen(
     onDialogConfirm: () -> Unit,
     onArchiveConfirm: () -> Unit,
     onDialogDismiss: () -> Unit,
+    onRestoreArchivedCategory: () -> Unit,
+    onCreateNewCategory: () -> Unit,
+    onPermanentDelete: (Long) -> Unit,
+    onPermanentDeleteConfirm: () -> Unit,
     onInfo: (String) -> Unit,
 ) {
     Column(
@@ -111,7 +122,7 @@ fun CategoriesScreen(
     ) {
         ScreenHeader(
             title = "分区管理",
-            subtitle = "点按条目编辑，长按归档；所有删除都是软归档",
+            subtitle = "点按条目编辑，长按归档；归档后可以随时恢复",
         )
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -152,16 +163,19 @@ fun CategoriesScreen(
                     Spacer(Modifier.height(10.dp))
                     SectionHeader(
                         title = "已归档",
-                        supportingText = "不参与新记账选择；历史流水、统计关联和条目都还保留",
+                        supportingText = "不参与新记账选择；历史流水、统计关联和条目都还保留。" +
+                            "若同名分区已重新创建，旧的只能彻底删除",
                     )
                 }
                 items(
                     count = state.archivedGroups.size,
                     key = { index -> "archived-${state.archivedGroups[index].category.id}" },
                 ) { index ->
+                    val group = state.archivedGroups[index]
                     ArchivedCategoryCard(
-                        group = state.archivedGroups[index],
-                        onRestore = { onRestoreCategory(state.archivedGroups[index].category.id) },
+                        group = group,
+                        onRestore = { onRestoreCategory(group.category.id) },
+                        onPermanentDelete = { onPermanentDelete(group.category.id) },
                     )
                 }
             }
@@ -171,6 +185,15 @@ fun CategoriesScreen(
     when (val dialog = state.dialog) {
         is CategoryDialogState.Name -> NameDialog(dialog, onDialogInput, onDialogConfirm, onDialogDismiss)
         is CategoryDialogState.ConfirmArchive -> ArchiveDialog(dialog, onArchiveConfirm, onDialogDismiss)
+        is CategoryDialogState.RestoreOrNew -> ArchivedNamePromptDialog(
+            name = dialog.name,
+            saving = dialog.saving,
+            onRestore = onRestoreArchivedCategory,
+            onCreateNew = onCreateNewCategory,
+            onDismiss = onDialogDismiss,
+        )
+        is CategoryDialogState.ConfirmPermanentDelete ->
+            PermanentDeleteDialog(dialog, onPermanentDeleteConfirm, onDialogDismiss)
         null -> Unit
     }
 }
@@ -359,8 +382,16 @@ private fun ItemChip(
     }
 }
 
+/**
+ * An archived category normally just offers 恢复分区. When an active category has taken
+ * its name, restoring is impossible, so the card offers the one real delete instead.
+ */
 @Composable
-private fun ArchivedCategoryCard(group: CategoryGroup, onRestore: () -> Unit) {
+private fun ArchivedCategoryCard(
+    group: CategoryGroup,
+    onRestore: () -> Unit,
+    onPermanentDelete: () -> Unit,
+) {
     val category = group.category
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -390,18 +421,98 @@ private fun ArchivedCategoryCard(group: CategoryGroup, onRestore: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "已归档 · ${group.activeItems.size + group.archivedItems.size} 个条目及历史流水保留",
+                    text = if (group.nameInUse) {
+                        "已归档 · 同名分区正在使用中，无法恢复"
+                    } else {
+                        "已归档 · ${group.activeItems.size + group.archivedItems.size} 个条目及历史流水保留"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (group.nameInUse) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
-            TextButton(onClick = onRestore) {
-                Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("恢复分区")
+            if (group.nameInUse) {
+                TextButton(onClick = onPermanentDelete) {
+                    Icon(
+                        Icons.Outlined.DeleteForever,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("彻底删除", color = MaterialTheme.colorScheme.error)
+                }
+            } else {
+                TextButton(onClick = onRestore) {
+                    Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("恢复分区")
+                }
             }
         }
     }
+}
+
+/** The only dialog in the app that ends in a real database delete. */
+@Composable
+private fun PermanentDeleteDialog(
+    dialog: CategoryDialogState.ConfirmPermanentDelete,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val hasHistory = dialog.transactionCount > 0
+    AlertDialog(
+        onDismissRequest = { if (!dialog.saving) onDismiss() },
+        title = {
+            Text("彻底删除已归档的「${dialog.name}」？", style = MaterialTheme.typography.titleLarge)
+        },
+        text = {
+            Text(
+                text = buildString {
+                    append("同名分区「${dialog.name}」正在使用中，这个已归档的分区无法再恢复。")
+                    if (hasHistory) {
+                        append("\n\n它的 ")
+                        append(dialog.transactionCount)
+                        append(" 笔历史流水（合计 ")
+                        append(MoneyParser.formatCents(dialog.totalCents))
+                        append("）不会被删除，而是转移到正在使用的「")
+                        append(dialog.name)
+                        append(" · 其他」条目下，金额、日期和细则保持不变。")
+                    } else {
+                        append("\n\n它名下没有任何流水。")
+                    }
+                    append("\n\n分区本身及其全部条目将从本机数据库中永久删除，无法撤销。")
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !dialog.saving,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Text(
+                    when {
+                        dialog.saving -> "删除中…"
+                        hasHistory -> "转移 ${dialog.transactionCount} 笔流水并删除"
+                        else -> "彻底删除"
+                    },
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !dialog.saving) { Text("取消") }
+        },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    )
 }
 
 @Composable

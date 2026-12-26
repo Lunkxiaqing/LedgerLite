@@ -64,10 +64,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ledgerlite.app.domain.parser.MoneyParser
 import com.ledgerlite.app.domain.parser.ParseConfidence
+import com.ledgerlite.app.ui.common.ArchivedNamePromptDialog
 import com.ledgerlite.app.ui.common.EmptyStateCard
 import com.ledgerlite.app.ui.common.LedgerCard
 import com.ledgerlite.app.ui.common.LedgerNameDialog
 import com.ledgerlite.app.ui.common.SourceMark
+import com.ledgerlite.app.ui.common.TimeFormat
 import com.ledgerlite.app.domain.parser.PaymentNotificationFilter
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,6 +90,9 @@ fun EntrySheet(
     onDialogInput: (String) -> Unit,
     onDialogConfirm: () -> Unit,
     onDialogDismiss: () -> Unit,
+    onRestoreArchivedCategory: () -> Unit,
+    onCreateNewCategory: () -> Unit,
+    onDismissRestorePrompt: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var noteFocused by remember { mutableStateOf(false) }
@@ -117,16 +122,19 @@ fun EntrySheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val editing = state.editingTransactionId != null
                     Text(
-                        text = "记一笔",
+                        text = if (editing) "修改流水" else "记一笔",
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = if (state.pending != null) {
-                            "来自${PaymentNotificationFilter.sourceName(state.pending.sourcePackage)}的待记账条目 · 核对后入账"
-                        } else {
-                            "分区 → 条目 → 细则 → 金额"
+                        text = when {
+                            editing -> "分区 → 条目 → 细则 → 金额 · 发生时间保持不变"
+                            state.pending != null -> {
+                                "来自${PaymentNotificationFilter.sourceName(state.pending.sourcePackage)}的待记账条目 · 核对后入账"
+                            }
+                            else -> "分区 → 条目 → 细则 → 金额"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -171,6 +179,16 @@ fun EntrySheet(
                     }
                 }
                 return@Column
+            }
+
+            if (state.editingTransactionId != null) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "这笔流水发生于 ${state.occurredAt?.let { TimeFormat.friendlyDateTime(it) } ?: "—"}，" +
+                        "修改只更新分区、条目、细则和金额。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             state.pending?.let { pending ->
@@ -401,18 +419,38 @@ fun EntrySheet(
                     Spacer(Modifier.width(8.dp))
                     Text("保存中…")
                 } else {
-                    Text(if (state.pending != null) "确认并入账" else "记入账本")
+                    Text(
+                        when {
+                            state.editingTransactionId != null -> "保存修改"
+                            state.pending != null -> "确认并入账"
+                            else -> "记入账本"
+                        },
+                    )
                 }
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "确认后才写为正式流水 · 数据只在本机",
+                text = if (state.editingTransactionId != null) {
+                    "保存后立即更新这条流水 · 数据只在本机"
+                } else {
+                    "确认后才写为正式流水 · 数据只在本机"
+                },
                 modifier = Modifier.fillMaxWidth(),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
         }
+    }
+
+    state.restorePrompt?.let { prompt ->
+        ArchivedNamePromptDialog(
+            name = prompt.name,
+            saving = state.saving,
+            onRestore = onRestoreArchivedCategory,
+            onCreateNew = onCreateNewCategory,
+            onDismiss = onDismissRestorePrompt,
+        )
     }
 
     state.nameDialog?.let { dialog ->

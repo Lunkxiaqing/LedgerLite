@@ -39,6 +39,7 @@ class StatsDaoTest {
     private var lunchItemId = 0L
     private var lifeItemId = 0L
     private var oldItemId = 0L
+    private var oldRowId = 0L
     private var periodStart = 0L
     private var periodEnd = 0L
 
@@ -74,11 +75,13 @@ class StatsDaoTest {
         insertTxn(lifeCategoryId, lifeItemId, 350, 2026, 12, 1, 12, 0)
         insertTxn(lifeCategoryId, lifeItemId, 500, 2026, 12, 2, 9, 0)
         insertTxn(foodCategoryId, lunchItemId, -200, 2026, 12, 2, 10, 0)
-        insertTxn(oldCategoryId, oldItemId, 900, 2026, 12, 2, 12, 0)
+        oldRowId = insertTxn(oldCategoryId, oldItemId, 900, 2026, 12, 2, 12, 0)
         insertTxn(lifeCategoryId, lifeItemId, 1_100, 2026, 12, 8, 10, 0)
         // Outside the selected month in local time: must never be counted.
         insertTxn(foodCategoryId, breakfastItemId, 5_000, 2026, 11, 30, 23, 59)
         insertTxn(foodCategoryId, breakfastItemId, 7_000, 2027, 1, 1, 0, 0)
+        // insertTxn returns the new id; @Before must stay void.
+        Unit
     }
 
     @After
@@ -106,9 +109,9 @@ class StatsDaoTest {
         day: Int,
         hour: Int,
         minute: Int,
-    ) {
+    ): Long {
         val occurredAt = localMillis(year, month, day, hour, minute)
-        db.transactionDao().insert(
+        return db.transactionDao().insert(
             TransactionEntity(
                 amountCents = amountCents,
                 categoryId = categoryId,
@@ -238,5 +241,38 @@ class StatsDaoTest {
         assertTrue(stats.observeCategorySums(query()).first().any { it.categoryId == oldCategoryId })
         assertEquals(4_650L, stats.observeSummary(query()).first().totalCents)
         assertEquals(0, db.categoryDao().getActive().count { it.id == oldCategoryId })
+    }
+
+    @Test
+    fun archivedTransactionsDropOutOfEveryAggregateAndReturnWhenRestored() = runBlocking {
+        // Archive the 900 row (旧分区 · 旧条目, 12-02 12:00). Every hand total loses exactly it.
+        assertEquals(1, db.transactionDao().setArchived(oldRowId, archived = true))
+
+        val summary = stats.observeSummary(query()).first()
+        assertEquals(3_750L, summary.totalCents)
+        assertEquals(6, summary.count)
+
+        val signed = stats.observeCategorySums(query()).first().associate { it.categoryId to it.totalCents }
+        assertEquals(mapOf(foodCategoryId to 1_800L, lifeCategoryId to 1_950L), signed)
+        assertTrue(stats.observeCategoryExpenseSums(query()).first().none { it.categoryId == oldCategoryId })
+        assertTrue(stats.observeItemExpenseSums(query()).first().none { it.itemId == oldItemId })
+
+        val daily = stats.observeDailyCategorySums(query()).first()
+        assertEquals(5, daily.size)
+        assertEquals(3_750L, daily.sumOf { it.totalCents })
+        // 12-02 loses 900: 1200 -> 300 (500 - 200 refund).
+        assertEquals(300L, daily.filter { it.day == day(2) }.sumOf { it.totalCents })
+
+        val weekly = stats.observeTimeBucketSums(query(), TimeBucket.WEEK).first()
+            .associate { it.bucket to it.totalCents }
+        assertEquals(mapOf("2026-11-30" to 2_650L, "2026-12-07" to 1_100L), weekly)
+        val monthly = stats.observeTimeBucketSums(query(), TimeBucket.MONTH).first()
+            .associate { it.bucket to it.totalCents }
+        assertEquals(mapOf("2026-12-01" to 3_750L), monthly)
+
+        // Restoring brings every figure back to the fixed ledger's hand-calculated values.
+        assertEquals(1, db.transactionDao().setArchived(oldRowId, archived = false))
+        assertEquals(4_650L, stats.observeSummary(query()).first().totalCents)
+        assertEquals(mapOf("2026-11-30" to 3_550L, "2026-12-07" to 1_100L), stats.observeTimeBucketSums(query(), TimeBucket.WEEK).first().associate { it.bucket to it.totalCents })
     }
 }

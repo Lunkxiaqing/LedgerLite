@@ -1,8 +1,10 @@
 package com.ledgerlite.app.ui.home
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,6 +51,9 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +72,7 @@ import com.ledgerlite.app.data.repository.PermissionSnapshot
 import com.ledgerlite.app.domain.parser.MoneyParser
 import com.ledgerlite.app.domain.parser.ParseConfidence
 import com.ledgerlite.app.domain.parser.PaymentNotificationFilter
+import com.ledgerlite.app.domain.recent.RecentPager
 import com.ledgerlite.app.service.LedgerNotifications
 import com.ledgerlite.app.ui.common.EmptyStateCard
 import com.ledgerlite.app.ui.common.HeaderIconButton
@@ -82,6 +90,7 @@ fun HomeRoute(
     onOpenPermissions: () -> Unit,
     onAddEntry: () -> Unit,
     onOpenPending: (PendingEntry) -> Unit,
+    onEditTransaction: (Long) -> Unit,
     onMessage: (String) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -95,7 +104,10 @@ fun HomeRoute(
         onOpenPermissions = onOpenPermissions,
         onAddEntry = onAddEntry,
         onOpenPending = onOpenPending,
+        onEditTransaction = onEditTransaction,
         onSelectPeriod = viewModel::selectPeriod,
+        onSelectRecentPage = viewModel::selectRecentPage,
+        onArchiveTransaction = viewModel::archiveTransaction,
         onDismissPending = { id ->
             LedgerNotifications.cancelPendingAlert(context, id)
             viewModel.dismissPending(id)
@@ -103,6 +115,7 @@ fun HomeRoute(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     state: HomeUiState,
@@ -110,9 +123,28 @@ fun HomeScreen(
     onOpenPermissions: () -> Unit,
     onAddEntry: () -> Unit,
     onOpenPending: (PendingEntry) -> Unit,
+    onEditTransaction: (Long) -> Unit,
     onSelectPeriod: (HomePeriod) -> Unit,
+    onSelectRecentPage: (Int) -> Unit,
+    onArchiveTransaction: (Long) -> Unit,
     onDismissPending: (Long) -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    var lastSeenPage by remember { mutableStateOf<Int?>(null) }
+    // Turning a page swaps the rows under the pager at the very bottom of the list;
+    // bring the top of the new page into view so the change is actually visible.
+    LaunchedEffect(state.recentPage) {
+        val previous = lastSeenPage
+        lastSeenPage = state.recentPage
+        if (previous != null && previous != state.recentPage) {
+            listState.animateScrollToItem(
+                recentHeaderIndex(listenerEnabled = permissions.listenerEnabled, pendingCount = state.pending.size),
+            )
+        }
+    }
+    // Long-press target of a row; the dialog offers 修改 and 归档.
+    var actionTarget by remember { mutableStateOf<TransactionWithDetails?>(null) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -131,6 +163,7 @@ fun HomeScreen(
             },
         )
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 132.dp),
         ) {
@@ -183,7 +216,11 @@ fun HomeScreen(
                 Spacer(Modifier.height(20.dp))
                 SectionHeader(
                     title = "最近流水",
-                    supportingText = if (state.recent.isNotEmpty()) "按日期分组 · 组内按时间倒序" else null,
+                    supportingText = if (state.recent.isNotEmpty()) {
+                        "每页 ${RecentPager.PAGE_SIZE} 条 · 按日期分组 · 点按修改，长按可归档"
+                    } else {
+                        null
+                    },
                 )
                 Spacer(Modifier.height(10.dp))
             }
@@ -191,26 +228,148 @@ fun HomeScreen(
                 item(key = "recent-empty") {
                     EmptyStateCard(
                         icon = Icons.AutoMirrored.Outlined.ReceiptLong,
-                        title = "还没有正式流水",
-                        message = "点右下角「记一笔」。如果还没有分区，可以在记账面板里直接新建；也能先选一个待记账条目确认入账。",
-                        actionLabel = "记第一笔",
-                        onAction = onAddEntry,
+                        title = if (state.activeTransactionCount == 0) "还没有正式流水" else "这一页没有流水",
+                        message = if (state.activeTransactionCount == 0) {
+                            "点右下角「记一笔」。如果还没有分区，可以在记账面板里直接新建；也能先选一个待记账条目确认入账。"
+                        } else {
+                            "这笔账本还有 ${state.activeTransactionCount} 笔流水，翻回前面的页即可看到。"
+                        },
+                        actionLabel = if (state.activeTransactionCount == 0) "记第一笔" else null,
+                        onAction = if (state.activeTransactionCount == 0) onAddEntry else null,
                     )
                 }
             } else {
                 recentGroups(
-                    RecentListGroups.build(state.recent, ZoneId.systemDefault(), state.today),
+                    groups = RecentListGroups.build(state.recent, ZoneId.systemDefault(), state.today),
+                    onEdit = onEditTransaction,
+                    onMore = { actionTarget = it },
                 )
+                item(key = "recent-pager") {
+                    RecentPagerRow(
+                        page = state.recentPage,
+                        pageCount = state.recentPageCount,
+                        activeCount = state.activeTransactionCount,
+                        onPrevious = { onSelectRecentPage(state.recentPage - 1) },
+                        onNext = { onSelectRecentPage(state.recentPage + 1) },
+                    )
+                }
             }
         }
     }
+
+    actionTarget?.let { target ->
+        TransactionActionDialog(
+            transaction = target,
+            onEdit = {
+                actionTarget = null
+                onEditTransaction(target.transaction.id)
+            },
+            onArchive = {
+                actionTarget = null
+                onArchiveTransaction(target.transaction.id)
+            },
+            onDismiss = { actionTarget = null },
+        )
+    }
+}
+
+/**
+ * Index of the "最近流水" header item in the home list, mirroring the order in which
+ * the items above are added: hero, optional permission card, pending header, then
+ * either one empty-state card or one card per pending entry.
+ */
+internal fun recentHeaderIndex(listenerEnabled: Boolean, pendingCount: Int): Int {
+    var index = 1 // hero
+    if (!listenerEnabled) index += 1 // permission-card
+    index += 1 // pending-header
+    index += if (pendingCount == 0) 1 else pendingCount
+    return index
+}
+
+@Composable
+private fun RecentPagerRow(
+    page: Int,
+    pageCount: Int,
+    activeCount: Int,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (pageCount > 1) {
+            TextButton(onClick = onPrevious, enabled = page > 0) {
+                Text("上一页")
+            }
+        }
+        Text(
+            text = if (pageCount > 1) {
+                "第 ${page + 1} / $pageCount 页 · 共 $activeCount 笔"
+            } else {
+                "共 $activeCount 笔"
+            },
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        if (pageCount > 1) {
+            TextButton(onClick = onNext, enabled = page < pageCount - 1) {
+                Text("下一页")
+            }
+        }
+    }
+}
+
+/** Long-press on a 最近流水 row: the two things a user can do with a filed transaction. */
+@Composable
+private fun TransactionActionDialog(
+    transaction: TransactionWithDetails,
+    onEdit: () -> Unit,
+    onArchive: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("这笔流水", style = MaterialTheme.typography.titleLarge)
+        },
+        text = {
+            Text(
+                text = "${transaction.categoryName} · ${transaction.itemName}\n" +
+                    "${MoneyParser.formatCents(transaction.transaction.amountCents)} · " +
+                    TimeFormat.friendlyDateTime(transaction.transaction.occurredAt),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            Button(onClick = onEdit) {
+                Text("修改")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onArchive) {
+                Text("归档", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    )
 }
 
 /**
  * Year separators, then date separators, then one card per day. Every separator and
  * card is its own lazy item so a long list does not compose off-screen days.
  */
-private fun LazyListScope.recentGroups(groups: List<RecentYearGroup>) {
+private fun LazyListScope.recentGroups(
+    groups: List<RecentYearGroup>,
+    onEdit: (Long) -> Unit,
+    onMore: (TransactionWithDetails) -> Unit,
+) {
     groups.forEachIndexed { yearIndex, year ->
         item(key = "recent-year-${year.year}") {
             if (yearIndex > 0) Spacer(Modifier.height(12.dp))
@@ -221,7 +380,7 @@ private fun LazyListScope.recentGroups(groups: List<RecentYearGroup>) {
                 DaySeparator(label = day.label, hint = day.hint)
             }
             item(key = "recent-card-${day.date}") {
-                DayCard(transactions = day.transactions)
+                DayCard(transactions = day.transactions, onEdit = onEdit, onMore = onMore)
             }
         }
     }
@@ -579,7 +738,11 @@ private fun DaySeparator(label: String, hint: String?) {
 
 /** One card per calendar day; rows keep the repository's newest-first order. */
 @Composable
-private fun DayCard(transactions: List<TransactionWithDetails>) {
+private fun DayCard(
+    transactions: List<TransactionWithDetails>,
+    onEdit: (Long) -> Unit,
+    onMore: (TransactionWithDetails) -> Unit,
+) {
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
@@ -591,7 +754,11 @@ private fun DayCard(transactions: List<TransactionWithDetails>) {
     ) {
         Column {
             transactions.forEachIndexed { index, transaction ->
-                RecentRow(transaction)
+                RecentRow(
+                    transaction = transaction,
+                    onClick = { onEdit(transaction.transaction.id) },
+                    onLongClick = { onMore(transaction) },
+                )
                 if (index != transactions.lastIndex) {
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp),
@@ -603,12 +770,19 @@ private fun DayCard(transactions: List<TransactionWithDetails>) {
     }
 }
 
+/** Tap opens the entry sheet in edit mode; long-press offers 修改 / 归档. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RecentRow(transaction: TransactionWithDetails) {
+private fun RecentRow(
+    transaction: TransactionWithDetails,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
     val tx = transaction.transaction
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

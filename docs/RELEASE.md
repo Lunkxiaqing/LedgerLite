@@ -4,12 +4,13 @@
 
 | 字段 | 值 |
 |---|---|
-| versionName | `1.1.0` |
-| versionCode | `3` |
+| versionName | `1.2.0` |
+| versionCode | `4` |
 | 应用包名 | `com.ledgerlite.app` |
-| APK | `dist/LedgerLite-1.1.0.apk` |
-| APK 大小 | 1,888,009 bytes |
-| APK SHA-256 | `9723CA62A9B3EE0061D494A20F1FEBA59F98C886E72D8F0FFAA57927ED92997B` |
+| APK | `dist/LedgerLite-1.2.0.apk` |
+| APK 大小 | 1,920,781 bytes |
+| APK SHA-256 | `B55315A74FACA0B3477336282B4871ACD1BEC70679075E5DD063C1DB58FB3741` |
+| Room schema | version 2（v1 → v2：`transactions` 新增 `isArchived`，迁移自动执行） |
 | 构建类型 | `release`：R8 代码压缩 / 资源压缩，`isDebuggable=false`，不含调试工具 Activity |
 | 签名 | 独立 release 密钥，APK Signature Scheme v2，RSA 4096 |
 | 签名证书 DN | `CN=LedgerLite, OU=Mobile, O=LedgerLite, L=Unknown, ST=Unknown, C=CN` |
@@ -19,21 +20,22 @@
 验证命令：
 
 ```bash
-apksigner verify --verbose --print-certs dist/LedgerLite-1.1.0.apk
-sha256sum dist/LedgerLite-1.1.0.apk
+apksigner verify --verbose --print-certs dist/LedgerLite-1.2.0.apk
+sha256sum dist/LedgerLite-1.2.0.apk
 ```
 
-Windows 环境可使用 `Get-FileHash dist\LedgerLite-1.1.0.apk -Algorithm SHA256`。`apksigner` 位于 Android SDK 的 `build-tools/35.0.0/`。
+Windows 环境可使用 `Get-FileHash dist\LedgerLite-1.2.0.apk -Algorithm SHA256`。`apksigner` 位于 Android SDK 的 `build-tools/35.0.0/`。
 
 ## 历史版本
 
-| 版本 | versionCode | APK | SHA-256 |
-|---|---:|---|---|
-| 1.1.0 | 3 | `dist/LedgerLite-1.1.0.apk` | `9723CA62A9B3EE0061D494A20F1FEBA59F98C886E72D8F0FFAA57927ED92997B` |
-| 1.0.1 | 2 | `dist/LedgerLite-1.0.1.apk` | `5087317F37F88B0B3850BA61C7B6D42C439167135D268450531C2A7625BF8846` |
-| 1.0.0 | 1 | `dist/LedgerLite-1.0.0.apk` | `F160D2123CC9F17697428318456E44F585D911DEA6C1C3FB5D26B7C1BA07086F` |
+| 版本 | versionCode | Room schema | APK | SHA-256 |
+|---|---:|---:|---|---|
+| 1.2.0 | 4 | 2 | `dist/LedgerLite-1.2.0.apk` | `B55315A74FACA0B3477336282B4871ACD1BEC70679075E5DD063C1DB58FB3741` |
+| 1.1.0 | 3 | 1 | `dist/LedgerLite-1.1.0.apk` | `9723CA62A9B3EE0061D494A20F1FEBA59F98C886E72D8F0FFAA57927ED92997B` |
+| 1.0.1 | 2 | 1 | `dist/LedgerLite-1.0.1.apk` | `5087317F37F88B0B3850BA61C7B6D42C439167135D268450531C2A7625BF8846` |
+| 1.0.0 | 1 | 1 | `dist/LedgerLite-1.0.0.apk` | `F160D2123CC9F17697428318456E44F585D911DEA6C1C3FB5D26B7C1BA07086F` |
 
-1.1.0、1.0.1 与 1.0.0 使用同一 release 证书，已安装任一旧版本的设备都可以直接覆盖安装 1.1.0（`adb install -r`，不要先卸载）。Room schema 自 1.0.0 起未变化，账本数据保留；覆盖安装后 `MY_PACKAGE_REPLACED` 会自动重新拉起后台常驻保护。`dist/LedgerLite-1.0.1.apk` 与 `dist/LedgerLite-1.0.0.apk` 保留在 `dist/` 供回退使用（回退到更低的 versionCode 需要先卸载，会清除本机账本）。
+全部版本使用同一 release 证书，已安装任一旧版本的设备都可以直接覆盖安装 1.2.0（`adb install -r`，不要先卸载）。从 schema v1 升级时 Room 自动执行 `MIGRATION_1_2`：仅给 `transactions` 追加 `isArchived INTEGER NOT NULL DEFAULT 0`，所有旧行保持原样并视为在用流水。覆盖安装后 `MY_PACKAGE_REPLACED` 会自动重新拉起后台常驻保护。历史 APK 保留在 `dist/` 供回退使用（回退到更低的 versionCode 需要先卸载，会清除本机账本；1.1.0 及更早版本无法识别已归档的流水，会把它们当作在用流水显示）。
 
 ## 版本号规则
 
@@ -54,8 +56,8 @@ Windows 环境可使用 `Get-FileHash dist\LedgerLite-1.1.0.apk -Algorithm SHA25
 两个字段位于 [app/build.gradle.kts](../app/build.gradle.kts) 的 `defaultConfig`。当前值：
 
 ```kotlin
-versionCode = 3
-versionName = "1.1.0"
+versionCode = 4
+versionName = "1.2.0"
 ```
 
 ### 每次发布的检查清单
@@ -109,6 +111,19 @@ versionName = "1.1.0"
 6. 如缺陷与第三方通知模板相关：确认金额属于 LOW / 待填写、错误金额还是完全未入队，补充脱敏后的真实模板到 `NotificationParserTest`，再调整解析规则；不要针对单一文本硬编码「全版本支持」结论。
 
 ## 版本验证摘要
+
+### 1.2.0 — 最近流水分页 / 修改 / 归档，同名已归档分区处理
+
+- 最近流水每页 20 条（页数无上限）、点按修改、长按归档；统计页底部「查看已归档的流水记录」可恢复；已归档流水不计入任何统计。新建分区遇到只在已归档区存在的同名分区时询问「恢复分区 / 创建新分区」；被同名在用分区取代的旧分区可「彻底删除」，其历史流水先转移到新分区。
+- 数据库：Room schema version 1 → 2（`transactions.isArchived`），迁移 `MIGRATION_1_2` 仅追加一列。
+- 版本：versionName 1.2.0 / versionCode 4。
+- 验证：JVM 56/56；Android 仪器测试 21/21（MuMu 模拟器，Android 12 / API 32，含 v1 → v2 迁移测试）；1.1.0 → 1.2.0 覆盖升级后 23 笔流水保留；分页、修改、归档、末页回退、统计排除、恢复、同名分区两条路径均通过验证。详见 [TEST_REPORT.md](TEST_REPORT.md)。
+
+### 1.2.0 升级须知
+
+- 覆盖安装后首次启动时自动执行数据库迁移，无需用户操作，时间可忽略。
+- 没有新增权限。
+- 归档与彻底删除都不会删除任何一笔流水；唯一的物理删除对象是被取代的已归档分区本身及其条目。
 
 ### 1.1.0 — 后台捕获、补捞与首页统计 / 分组
 

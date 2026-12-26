@@ -12,6 +12,7 @@ import com.ledgerlite.app.data.repository.RecordResult
 import com.ledgerlite.app.data.repository.StatsRepository
 import com.ledgerlite.app.domain.parser.ParseConfidence
 import com.ledgerlite.app.domain.parser.PaymentNotificationFilter
+import com.ledgerlite.app.domain.recent.RecentPager
 import com.ledgerlite.app.domain.stats.StatsQuery
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -251,6 +252,166 @@ class LedgerRepositoryTest {
             ),
         )
         assertEquals(1, repository.observePendingCount().first())
+    }
+
+    @Test
+    fun editChangesContentButKeepsWhenThePaymentHappened() = runBlocking {
+        val created = repository.createCategory("饮食")
+        val lunch = repository.createItem(created.categoryId, "午饭")
+        val occurredAt = 1_766_000_000_000L
+        repository.recordTransaction(1_250L, created.categoryId, lunch, "午饭", occurredAt = occurredAt)
+        val id = repository.observeRecentTransactions(10).first().single().transaction.id
+
+        assertTrue(
+            repository.updateTransaction(id, 1_800L, created.categoryId, created.fallbackItemId, "和同事的午饭")
+                is RecordResult.Success,
+        )
+        val edited = repository.getTransaction(id)!!.transaction
+        assertEquals(1_800L, edited.amountCents)
+        assertEquals(created.fallbackItemId, edited.itemId)
+        assertEquals("和同事的午饭", edited.note)
+        assertEquals(occurredAt, edited.occurredAt)
+        assertEquals(1_766_000_100_000L, edited.createdAt) // first recorded at the fixed test clock
+        assertFalse(edited.isArchived)
+        assertEquals(1, repository.observeActiveTransactionCount().first())
+
+        // Same validation as a new entry, and a rejected edit writes nothing.
+        assertEquals(
+            RecordResult.Failure("金额必须大于 0"),
+            repository.updateTransaction(id, 0L, created.categoryId, lunch, ""),
+        )
+        val other = repository.createCategory("生活")
+        assertTrue(
+            repository.updateTransaction(id, 100L, other.categoryId, lunch, "") is RecordResult.Failure,
+        )
+        assertTrue(
+            repository.updateTransaction(id, 100L, other.categoryId, created.fallbackItemId, "") is RecordResult.Failure,
+        )
+        assertTrue(
+            repository.updateTransaction(999_999L, 100L, created.categoryId, lunch, "") is RecordResult.Failure,
+        )
+        assertEquals(1_800L, repository.getTransaction(id)!!.transaction.amountCents)
+    }
+
+    @Test
+    fun archivedTransactionsLeaveRecentAndEveryStatisticUntilRestored() = runBlocking {
+        val created = repository.createCategory("饮食")
+        val at = 1_766_000_000_000L
+        val first = (repository.recordTransaction(1_000L, created.categoryId, created.fallbackItemId, "a", occurredAt = at)
+            as RecordResult.Success).transactionId
+        repository.recordTransaction(2_000L, created.categoryId, created.fallbackItemId, "b", occurredAt = at + 1_000L)
+        val range = StatsQuery(at - 1L, at + 10_000L)
+        assertEquals(3_000L, repository.observeRangeSummary(at - 1L, at + 10_000L).first().totalCents)
+        assertEquals(2, repository.observeActiveTransactionCount().first())
+        assertEquals(0, repository.observeArchivedCount().first())
+
+        assertTrue(repository.setTransactionArchived(first, archived = true))
+        assertFalse(repository.setTransactionArchived(first, archived = true)) // already archived
+        assertFalse(repository.setTransactionArchived(999_999L, archived = true))
+        assertEquals(listOf("b"), repository.observeRecentTransactions(10).first().map { it.transaction.note })
+        assertEquals(listOf("a"), repository.observeArchivedTransactions().first().map { it.transaction.note })
+        assertEquals(1, repository.observeActiveTransactionCount().first())
+        assertEquals(1, repository.observeArchivedCount().first())
+        // Home hero and the statistics page both drop it.
+        assertEquals(2_000L, repository.observeRangeSummary(at - 1L, at + 10_000L).first().totalCents)
+        assertEquals(2_000L, stats.observeSummary(range).first().totalCents)
+        assertEquals(1, stats.observeSummary(range).first().count)
+        assertTrue(
+            repository.updateTransaction(first, 1L, created.categoryId, created.fallbackItemId, "")
+                is RecordResult.Failure,
+        )
+
+        assertTrue(repository.setTransactionArchived(first, archived = false))
+        assertEquals(2, repository.observeActiveTransactionCount().first())
+        assertEquals(0, repository.observeArchivedCount().first())
+        assertEquals(3_000L, stats.observeSummary(range).first().totalCents)
+        assertEquals(3_000L, repository.observeRangeSummary(at - 1L, at + 10_000L).first().totalCents)
+    }
+
+    @Test
+    fun recentPagesHoldTwentyRowsNewestFirstWithNoCap() = runBlocking {
+        val created = repository.createCategory("饮食")
+        val base = 1_766_000_000_000L
+        for (n in 1..45) {
+            repository.recordTransaction(
+                (n * 100).toLong(),
+                created.categoryId,
+                created.fallbackItemId,
+                "t$n",
+                occurredAt = base + n,
+            )
+        }
+        val page0 = repository.observeRecentPage(0).first()
+        val page1 = repository.observeRecentPage(1).first()
+        val page2 = repository.observeRecentPage(2).first()
+        assertEquals(20, page0.size)
+        assertEquals(20, page1.size)
+        assertEquals(5, page2.size)
+        val notes = (page0 + page1 + page2).map { it.transaction.note }
+        // Newest first, each row exactly once, no overlap between pages.
+        assertEquals((45 downTo 1).map { "t$it" }, notes)
+        assertEquals(45, notes.toSet().size)
+        assertEquals(3, RecentPager.pageCount(repository.observeActiveTransactionCount().first()))
+        assertEquals(RecentPager.PAGE_SIZE, repository.observeRecentTransactions().first().size)
+        // Beyond the last page: an empty page, never an error.
+        assertTrue(repository.observeRecentPage(3).first().isEmpty())
+        // A negative page is clamped to the first one.
+        assertEquals("t45", repository.observeRecentPage(-1).first().first().transaction.note)
+    }
+
+    @Test
+    fun archivedSameNameCategoryIsRestoredWhenItsNameIsFreeAgain() = runBlocking {
+        val first = repository.createCategory("饮食")
+        repository.archiveCategory(first.categoryId)
+        assertTrue(repository.activeCategoryExists("饮食").not())
+        assertEquals(listOf(first.categoryId), repository.findArchivedCategoriesWithName("饮食").map { it.id })
+
+        val restored = repository.restoreCategory(first.categoryId)
+        assertEquals("饮食", restored.name)
+        assertFalse(restored.isArchived)
+        assertTrue(repository.activeCategoryExists("饮食"))
+        assertTrue(repository.findArchivedCategoriesWithName("饮食").isEmpty())
+    }
+
+    @Test
+    fun supersededArchivedCategoryMovesItsHistoryWhenDeletedForGood() = runBlocking {
+        val old = repository.createCategory("饮食")
+        val oldLunch = repository.createItem(old.categoryId, "午饭")
+        repository.recordTransaction(1_200L, old.categoryId, oldLunch, "old lunch", occurredAt = 1L)
+        repository.archiveCategory(old.categoryId)
+
+        // The user insists on a second category with the same name.
+        val active = repository.createCategory("饮食")
+        assertTrue(repository.activeCategoryExists("饮食"))
+        assertEquals(listOf(old.categoryId), repository.findArchivedCategoriesWithName("饮食").map { it.id })
+        // Creating a third one collides with the active one, archived or not.
+        assertTrue(runCatching { repository.createCategory("饮食") }.exceptionOrNull() is IllegalArgumentException)
+        // The old category can no longer be restored…
+        assertTrue(
+            runCatching { repository.restoreCategory(old.categoryId) }.exceptionOrNull() is IllegalArgumentException,
+        )
+
+        // …so it is deleted for good, and its history moves to the new one's 「其他」.
+        val summary = repository.summaryForCategory(old.categoryId)
+        assertEquals(1, summary.count)
+        assertEquals(1_200L, summary.totalCents)
+        assertEquals(1, repository.permanentlyDeleteArchivedCategory(old.categoryId))
+        assertTrue(repository.observeAllCategories().first().none { it.id == old.categoryId })
+        assertTrue(repository.observeAllItems().first().none { it.categoryId == old.categoryId })
+
+        val moved = repository.observeRecentTransactions(10).first().single()
+        assertEquals(1_200L, moved.transaction.amountCents)
+        assertEquals("old lunch", moved.transaction.note)
+        assertEquals(1L, moved.transaction.occurredAt)
+        assertEquals(active.categoryId, moved.transaction.categoryId)
+        assertEquals(active.fallbackItemId, moved.transaction.itemId)
+        assertEquals("饮食 · 其他", "${moved.categoryName} · ${moved.itemName}")
+
+        // An active category is never part of the real delete.
+        assertTrue(
+            runCatching { repository.permanentlyDeleteArchivedCategory(active.categoryId) }
+                .exceptionOrNull() is IllegalArgumentException,
+        )
     }
 
     @Test

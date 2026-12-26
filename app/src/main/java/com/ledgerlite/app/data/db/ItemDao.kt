@@ -62,4 +62,8 @@ interface ItemDao {
 
     @Query("UPDATE items SET isArchived = :archived WHERE id = :id")
     suspend fun setArchived(id: Long, archived: Boolean): Int
+
+    /** Only called right before the owning category is deleted for good. */
+    @Query("DELETE FROM items WHERE categoryId = :categoryId")
+    suspend fun deleteByCategory(categoryId: Long): Int
 }

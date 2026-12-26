@@ -32,6 +32,18 @@ interface CategoryDao {
     )
     suspend fun countActiveWithName(name: String, excludingId: Long = -1L): Int
 
+    /** Archived categories carrying [name], newest first. */
+    @Query("SELECT * FROM categories WHERE isArchived = 1 AND name = :name ORDER BY id DESC")
+    suspend fun getArchivedWithName(name: String): List<Category>
+
+    /**
+     * Physical delete, reserved for an archived category that has been superseded by a
+     * same-named active one. The repository moves its transactions away and deletes
+     * its items first; nothing calls this for a category that is still in use.
+     */
+    @Query("DELETE FROM categories WHERE id = :id AND isArchived = 1")
+    suspend fun deleteArchivedById(id: Long): Int
+
     @Insert
     suspend fun insert(category: Category): Long
 

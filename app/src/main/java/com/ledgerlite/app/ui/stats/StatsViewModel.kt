@@ -123,6 +123,10 @@ class StatsViewModel(
     private val allItems = repository.observeAllItems()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** Shown next to the "查看已归档的流水记录" entry at the bottom of the stats page. */
+    val archivedCount: StateFlow<Int> = repository.observeArchivedCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
     val uiState: StateFlow<StatsUiState> = combine(
         filter,
         allCategories,

@@ -18,7 +18,10 @@ class AppContainer(application: Application) {
         application,
         AppDatabase::class.java,
         AppDatabase.NAME,
-    ).build()
+    )
+        // Explicit migrations only: an upgrade must never cost the user their ledger.
+        .addMigrations(*AppDatabase.ALL_MIGRATIONS)
+        .build()
 
     val ledgerRepository = LedgerRepository(database)
     val statsRepository = StatsRepository(database.statsDao())

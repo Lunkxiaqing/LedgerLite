@@ -32,18 +32,24 @@ set GRADLE_USER_HOME=D:\Temp\gradle-home-ascii
 ## 2. 构建与自动化测试
 
 ```bash
-# JVM 单元测试（50 项）
+# JVM 单元测试（56 项）
 ./gradlew :app:testDebugUnitTest
 
 # debug / release 构建
 ./gradlew :app:assembleDebug
 ./gradlew :app:assembleRelease
 
-# 连接设备 / 模拟器后的仪器测试（14 项）
+# 连接设备 / 模拟器后的仪器测试（21 项，含 Room 迁移测试）
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
 Windows PowerShell 中使用 `.\gradlew.bat`。release 构建需要从安全备份恢复 `keystore/ledgerlite-release.jks` 与 `keystore.properties`；这两个文件被 `.gitignore` 排除，不能提交到仓库。
+
+### 2.0 Room schema 与迁移测试
+
+- `app/schemas/com.ledgerlite.app.data.db.AppDatabase/<version>.json` 是每次修改实体后由 Room 导出的 schema，必须提交。
+- 该目录同时被挂为 `androidTest` 的 assets（见 `app/build.gradle.kts` 的 `sourceSets`），`MigrationTest` 用 `MigrationTestHelper` 按旧版本 JSON 建库、灌入数据、执行 `AppDatabase.ALL_MIGRATIONS`，再由 Room 按当前 schema 校验。
+- 新增数据库版本时的步骤：递增 `@Database(version)` → 编译生成新的 JSON → 在 `AppDatabase` 中编写非破坏性 `Migration` 并加入 `ALL_MIGRATIONS` → 在 `MigrationTest` 中补充从各旧版本升级的用例。生产构建不得使用 `fallbackToDestructiveMigration()`。
 
 ### 2.1 在 MuMu 模拟器上运行
 
@@ -129,8 +135,11 @@ ADB=/path/to/adb LEDGER_PACKAGE=com.ledgerlite.app python tools/seed_demo_data.p
 
 可选环境变量：`ADB`（adb 路径，默认 `adb`）、`LEDGER_PACKAGE`（默认 `com.ledgerlite.app`）、`LEDGER_TZ`（默认 `Asia/Shanghai`）。工具会输出生成的数据摘要；仓库中的 `docs/seed_summary.json` 为该摘要的一份记录。
 
+脚本的插入语句按列名显式列出 `transactions` 的全部列。修改实体后（例如 1.2.0 新增的 `isArchived`）需要同步更新这里：新建的数据库里 Room 不会为列生成默认值，漏掉新列会触发非空约束。
+
 ## 5. 截图与证据命名
 
+- `release-1.2.0-*`：1.2.0 发布验证截图（MuMu 模拟器，Android 12 / API 32）；
 - `release-1.1.0-*`：1.1.0 发布验证截图（MuMu 模拟器，Android 12 / API 32）；
 - `release-1.0.1-*`：1.0.1 发布验证截图；
 - `release-1.0.0-*`：1.0.0 发布验证截图；

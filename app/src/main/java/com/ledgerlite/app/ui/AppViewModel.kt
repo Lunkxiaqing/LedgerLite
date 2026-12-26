@@ -30,6 +30,14 @@ data class AppUiState(
     val selectedTab: MainTab = MainTab.HOME,
     val pendingCount: Int = 0,
     val entrySheetRequest: EntrySheetRequest? = null,
+    /** The 已归档的流水记录 page is shown on top of the 统计 tab. */
+    val showArchivedTransactions: Boolean = false,
+)
+
+/** Two independent overlay flags merged so the main combine stays within five flows. */
+private data class OverlayState(
+    val permissions: Boolean = false,
+    val archivedTransactions: Boolean = false,
 )
 
 class AppViewModel(
@@ -37,22 +45,31 @@ class AppViewModel(
     private val preferencesRepository: PreferencesRepository,
 ) : ViewModel() {
     private val showPermissions = MutableStateFlow(false)
+    private val showArchivedTransactions = MutableStateFlow(false)
     private val selectedTab = MutableStateFlow(MainTab.HOME)
     private val entrySheetRequest = MutableStateFlow<EntrySheetRequest?>(null)
+
+    private val overlays = combine(
+        showPermissions,
+        showArchivedTransactions,
+    ) { permissions, archived ->
+        OverlayState(permissions = permissions, archivedTransactions = archived)
+    }
 
     val uiState: StateFlow<AppUiState> = combine(
         preferencesRepository.preferences,
         repository.observePendingCount(),
-        showPermissions,
+        overlays,
         selectedTab,
         entrySheetRequest,
-    ) { preferences, pendingCount, permissionScreen, tab, sheetRequest ->
+    ) { preferences, pendingCount, overlay, tab, sheetRequest ->
         AppUiState(
             onboardingCompleted = preferences.onboardingCompleted,
-            showPermissions = preferences.onboardingCompleted && permissionScreen,
+            showPermissions = preferences.onboardingCompleted && overlay.permissions,
             selectedTab = tab,
             pendingCount = pendingCount,
             entrySheetRequest = sheetRequest,
+            showArchivedTransactions = preferences.onboardingCompleted && overlay.archivedTransactions,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -75,12 +92,25 @@ class AppViewModel(
         showPermissions.value = false
     }
 
+    fun showArchivedTransactions() {
+        showArchivedTransactions.value = true
+    }
+
+    fun hideArchivedTransactions() {
+        showArchivedTransactions.value = false
+    }
+
     fun selectTab(tab: MainTab) {
         selectedTab.value = tab
     }
 
-    fun openEntrySheet(pendingId: Long? = null) {
-        entrySheetRequest.value = EntrySheetRequest(pendingId = pendingId)
+    /**
+     * Opens the entry sheet. With [pendingId] it pre-fills from a captured notification;
+     * with [transactionId] it edits that formal transaction in place; with neither it
+     * is a blank new entry.
+     */
+    fun openEntrySheet(pendingId: Long? = null, transactionId: Long? = null) {
+        entrySheetRequest.value = EntrySheetRequest(pendingId = pendingId, transactionId = transactionId)
     }
 
     fun closeEntrySheet() {
@@ -92,6 +122,7 @@ class AppViewModel(
         when (action) {
             ExternalAction.OPEN_PENDING -> {
                 showPermissions.value = false
+                showArchivedTransactions.value = false
                 selectedTab.value = MainTab.HOME
                 entrySheetRequest.value = null
             }

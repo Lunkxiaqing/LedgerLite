@@ -151,8 +151,8 @@ def main() -> int:
         occurred = day_ms(year, month, day, hour, minute)
         conn.execute(
             """
-            INSERT INTO transactions(amountCents, categoryId, itemId, note, occurredAt, createdAt, pendingEntryId)
-            VALUES (?, ?, ?, ?, ?, ?, NULL)
+            INSERT INTO transactions(amountCents, categoryId, itemId, note, occurredAt, createdAt, pendingEntryId, isArchived)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, 0)
             """,
             (cents, category_ids[category], item_ids[(category, item)], note, occurred, occurred),
         )
